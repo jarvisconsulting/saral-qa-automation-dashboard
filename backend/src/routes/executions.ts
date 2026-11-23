@@ -85,17 +85,25 @@ router.post('/', authenticate, requireAdmin, async (req: AuthRequest, res: Respo
     // Trigger Jenkins if configured
     if (jenkinsService.isConfigured && module.jenkinsJobName) {
       const jenkinsParams: Record<string, string> = {};
-      if (data.testCommand) jenkinsParams.TEST_COMMAND = data.testCommand;
-      if (data.webTags) {
-        jenkinsParams.WEB_TAGS = data.webTags;
-        // Normalize for Cucumber/Selenium suites (like Saral_Web_Automation)
-        const cleanTag = data.webTags.replace(/^@+/, '').trim();
-        const knownTags = ['Regression', 'Smoke', 'Login', 'WithValidNumber', 'WithValidEmailId', 'UserManagement', 'ProfilePage', 'DynamicCampaignsCreation'];
-        const matchedTag = knownTags.find((t) => t.toLowerCase() === cleanTag.toLowerCase());
-        jenkinsParams.CUCUMBER_TAGS = matchedTag || (cleanTag.charAt(0).toUpperCase() + cleanTag.slice(1));
+
+      if (module.jenkinsJobName === 'Saral_Web_Automation') {
+        const rawTag = (data.webTags || data.testCommand || 'Regression').replace(/^@+/, '').trim();
+        let matchedTag = rawTag;
+        if (module.tags) {
+          try {
+            const allTags: string[] = JSON.parse(module.tags);
+            const found = allTags.find((t) => t.toLowerCase() === rawTag.toLowerCase());
+            if (found) matchedTag = found;
+          } catch {}
+        }
+        jenkinsParams.CUCUMBER_TAGS = matchedTag;
+      } else {
+        if (data.testCommand) jenkinsParams.TEST_COMMAND = data.testCommand;
+        if (data.webTags) jenkinsParams.WEB_TAGS = data.webTags;
+        if (data.androidDeviceType) jenkinsParams.ANDROID_DEVICE_TYPE = data.androidDeviceType;
+        if (data.emulatorName) jenkinsParams.EMULATOR_NAME = data.emulatorName;
       }
-      if (data.androidDeviceType) jenkinsParams.ANDROID_DEVICE_TYPE = data.androidDeviceType;
-      if (data.emulatorName) jenkinsParams.EMULATOR_NAME = data.emulatorName;
+
       if (data.emailRecipients) jenkinsParams.EMAIL = data.emailRecipients;
 
       try {

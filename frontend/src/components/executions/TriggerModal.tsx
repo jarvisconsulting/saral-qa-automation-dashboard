@@ -1,13 +1,25 @@
-import React, { useState } from 'react';
-import { Play, AlertCircle, Info, Smartphone, Globe, Layers } from 'lucide-react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { Play, AlertCircle, Info, Smartphone, Search, Tag, Check, Filter } from 'lucide-react';
 import { Modal } from '../ui/Modal';
-import { useModules, useTriggerExecution } from '../../api/hooks';
+import { useModules, useTriggerExecution, useJenkinsJobParameters } from '../../api/hooks';
 
 interface TriggerModalProps {
   isOpen: boolean;
   onClose: () => void;
   defaultModuleId?: string;
 }
+
+const TAG_CATEGORIES = [
+  { id: 'all', label: 'All' },
+  { id: 'core', label: 'Smoke & Regression', match: ['smoke', 'regression'] },
+  { id: 'auth', label: 'Login & Auth', match: ['login', 'otp', 'totp', 'logout'] },
+  { id: 'users', label: 'User Management', match: ['user', 'profile', 'sso'] },
+  { id: 'data', label: 'Data Entry', match: ['dataentry', 'qcflow', 'search'] },
+  { id: 'abhiyan', label: 'Abhiyan', match: ['abhiyan'] },
+  { id: 'er', label: 'Elected Reps (ER)', match: ['er', 'loksabha', 'vidhansabha', 'rajyasabha', 'mlc', 'panchayat', 'municipal'] },
+  { id: 'sangathan', label: 'Sangathan', match: ['sangathan', 'shaktikendra', 'panna', 'booth', 'mandal', 'zila'] },
+  { id: 'campaigns', label: 'Campaigns & Forms', match: ['campaign', 'buildform'] },
+];
 
 export const TriggerModal: React.FC<TriggerModalProps> = ({
   isOpen,
@@ -21,6 +33,52 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
   const [selectedModuleId, setSelectedModuleId] = useState<string>(
     defaultModuleId || (modules[0]?.id ?? '')
   );
+
+  useEffect(() => {
+    if (defaultModuleId) {
+      setSelectedModuleId(defaultModuleId);
+    } else if (modules.length > 0 && !selectedModuleId) {
+      setSelectedModuleId(modules[0].id);
+    }
+  }, [defaultModuleId, modules]);
+
+  const currentModule = modules.find((m) => m.id === selectedModuleId) || modules[0];
+
+  // Fetch live Jenkins parameter definitions for this specific job
+  const { data: paramsData, isLoading: isLoadingParams } = useJenkinsJobParameters(
+    currentModule?.jenkinsJobName || ''
+  );
+
+  const jenkinsParameters: any[] = paramsData?.parameters || [];
+
+  // Extract TEST_COMMAND parameter choices if present on Jenkins
+  const testCmdParam = jenkinsParameters.find((p) => p.name === 'TEST_COMMAND');
+  const jenkinsTestCommands: string[] = testCmdParam?.choices || [];
+  const availableCommands = jenkinsTestCommands.length > 0
+    ? jenkinsTestCommands
+    : (currentModule?.testCommands || []);
+
+  // Extract CUCUMBER_TAGS parameter choices if present on Jenkins
+  const cucumberParam = jenkinsParameters.find((p) => p.name === 'CUCUMBER_TAGS');
+  const jenkinsCucumberTags: string[] = cucumberParam?.choices || [];
+
+  const isCucumberJob =
+    currentModule?.framework === 'SELENIUM' ||
+    currentModule?.jenkinsJobName === 'Saral_Web_Automation' ||
+    !!cucumberParam;
+
+  // Combine all available tags from Jenkins parameter + module database test case tags
+  const allAvailableTags: string[] = useMemo(() => {
+    const set = new Set<string>();
+    if (jenkinsCucumberTags.length > 0) {
+      jenkinsCucumberTags.forEach((t) => set.add(t));
+    }
+    if (currentModule?.availableTags && currentModule.availableTags.length > 0) {
+      currentModule.availableTags.forEach((t) => set.add(t));
+    }
+    return Array.from(set);
+  }, [jenkinsCucumberTags, currentModule]);
+
   const [branch, setBranch] = useState('main');
   const [testCommand, setTestCommand] = useState('');
   const [androidDeviceType, setAndroidDeviceType] = useState<'virtual' | 'real'>('virtual');
@@ -29,13 +87,48 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
   const [emailRecipients, setEmailRecipients] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
-  const currentModule = modules.find(
-    (m) => m.id === (selectedModuleId || defaultModuleId || modules[0]?.id)
-  );
+  // Cucumber tag search & category filter state
+  const [tagSearch, setTagSearch] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('all');
 
-  const availableCommands = currentModule?.testCommands || [];
+  // Reset or initialize default selection when module changes
+  useEffect(() => {
+    if (isCucumberJob) {
+      if (allAvailableTags.length > 0 && !webTags) {
+        setWebTags(allAvailableTags[0] || 'Regression');
+      }
+    } else {
+      if (availableCommands.length > 0 && !testCommand) {
+        setTestCommand(availableCommands[0]);
+      }
+    }
+  }, [currentModule?.id, isCucumberJob, allAvailableTags, availableCommands]);
+
   const isMobileCommand =
-    testCommand.includes('android') || testCommand.includes('web-androidapp');
+    testCommand.includes('android') ||
+    testCommand.includes('web-androidapp') ||
+    currentModule?.platform === 'MOBILE';
+
+  // Filtered tags for Cucumber job
+  const filteredCucumberTags = useMemo(() => {
+    let tags = allAvailableTags;
+
+    if (selectedCategory !== 'all') {
+      const cat = TAG_CATEGORIES.find((c) => c.id === selectedCategory);
+      if (cat?.match) {
+        tags = tags.filter((t) =>
+          cat.match!.some((m) => t.toLowerCase().includes(m))
+        );
+      }
+    }
+
+    if (tagSearch.trim()) {
+      const q = tagSearch.toLowerCase();
+      tags = tags.filter((t) => t.toLowerCase().includes(q));
+    }
+
+    return tags;
+  }, [allAvailableTags, selectedCategory, tagSearch]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -48,8 +141,8 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
 
     try {
       await triggerMutation.mutateAsync({
-        moduleId: selectedModuleId || defaultModuleId || modules[0].id,
-        testCommand: testCommand || availableCommands[0] || 'test',
+        moduleId: currentModule.id,
+        testCommand: isCucumberJob ? (webTags ? `mvn test -Dcucumber.filter.tags="@${webTags}"` : 'test') : (testCommand || availableCommands[0] || 'test'),
         branch,
         androidDeviceType: isMobileCommand ? androidDeviceType : undefined,
         emulatorName: isMobileCommand && androidDeviceType === 'virtual' ? emulatorName : undefined,
@@ -94,12 +187,15 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
             Automation Module
           </label>
           <select
-            value={selectedModuleId || defaultModuleId || ''}
+            value={currentModule?.id || ''}
             onChange={(e) => {
               setSelectedModuleId(e.target.value);
               setTestCommand('');
+              setWebTags('');
+              setTagSearch('');
+              setSelectedCategory('all');
             }}
-            className="w-full text-xs p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500"
+            className="w-full text-xs p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500 font-medium"
           >
             {modules.map((m) => (
               <option key={m.id} value={m.id}>
@@ -109,26 +205,178 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
           </select>
         </div>
 
-        {/* Test Command selection from actual module scripts */}
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-            Test Command (npm script)
-          </label>
-          <select
-            value={testCommand || availableCommands[0] || ''}
-            onChange={(e) => setTestCommand(e.target.value)}
-            className="w-full text-xs font-mono p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500"
-          >
-            {availableCommands.map((cmd) => (
-              <option key={cmd} value={cmd}>
-                {cmd}
-              </option>
-            ))}
-          </select>
-          <p className="mt-1 text-[11px] text-slate-400">
-            Commands verified from {currentModule?.repoPath}/package.json & Jenkinsfile
-          </p>
-        </div>
+        {/* CUCUMBER MODULE (Saral_Web_Automation): Full Searchable Tag Selector with all 200+ tags */}
+        {isCucumberJob ? (
+          <div className="p-3.5 rounded-xl border border-blue-200 dark:border-blue-900/40 bg-blue-50/20 dark:bg-blue-950/20 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-blue-700 dark:text-blue-300">
+                <Tag className="w-4 h-4 text-blue-500" />
+                <span>Jenkins Cucumber Test Tags</span>
+                <span className="px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/60 text-[10px] font-mono text-blue-700 dark:text-blue-300">
+                  {allAvailableTags.length} tags on Jenkins
+                </span>
+              </div>
+              <span className="text-[10px] text-slate-400 font-mono">Param: CUCUMBER_TAGS</span>
+            </div>
+
+            {/* Currently Selected Tag Banner */}
+            <div className="flex items-center justify-between p-2.5 rounded-lg bg-white dark:bg-slate-800 border border-blue-200 dark:border-blue-800">
+              <span className="text-xs text-slate-500 dark:text-slate-400">Selected Tag:</span>
+              <span className="text-xs font-mono font-bold text-blue-600 dark:text-blue-400 flex items-center gap-1.5">
+                <Check className="w-3.5 h-3.5 text-emerald-500" />
+                @{webTags || 'Regression'}
+              </span>
+            </div>
+
+            {/* Search Input */}
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={tagSearch}
+                onChange={(e) => setTagSearch(e.target.value)}
+                placeholder="Search across all 203 Jenkins tags (e.g. Smoke, Abhiyan, Login, ER, UserManagement)..."
+                className="w-full text-xs pl-8 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+              />
+            </div>
+
+            {/* Category Filter Chips */}
+            <div className="flex flex-wrap gap-1">
+              {TAG_CATEGORIES.map((cat) => (
+                <button
+                  type="button"
+                  key={cat.id}
+                  onClick={() => setSelectedCategory(cat.id)}
+                  className={`text-[10px] px-2 py-0.5 rounded-md transition-colors ${
+                    selectedCategory === cat.id
+                      ? 'bg-blue-600 text-white font-semibold'
+                      : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Scrollable Tag Selector */}
+            <div className="max-h-48 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-2 space-y-1">
+              {filteredCucumberTags.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                  {filteredCucumberTags.map((tag) => {
+                    const isSelected = webTags === tag || webTags === `@${tag}`;
+                    return (
+                      <button
+                        type="button"
+                        key={tag}
+                        onClick={() => setWebTags(tag)}
+                        className={`text-left text-xs px-2.5 py-1.5 rounded-md font-mono flex items-center justify-between transition-colors ${
+                          isSelected
+                            ? 'bg-blue-600 text-white font-bold shadow-sm'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700/50'
+                        }`}
+                      >
+                        <span className="truncate">@{tag}</span>
+                        {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="text-center py-4 text-xs text-slate-400">
+                  No tags match "{tagSearch}". You can still type custom tag below.
+                </div>
+              )}
+            </div>
+
+            {/* Manual Tag Override Input */}
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                Custom Tag / Manual Override
+              </label>
+              <input
+                type="text"
+                value={webTags}
+                onChange={(e) => setWebTags(e.target.value)}
+                placeholder="Or type custom tag name (e.g. Smoke or Regression)"
+                className="w-full text-xs p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
+              />
+            </div>
+          </div>
+        ) : (
+          /* STANDARD MODULES (Event Module, Form Builder, MKB, Attendance, Voters, Android, iOS) */
+          <>
+            {/* Test Command selection */}
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Test Command ({availableCommands.length} available)
+                </label>
+                <span className="text-[10px] text-slate-400 font-mono">Param: TEST_COMMAND</span>
+              </div>
+              <select
+                value={testCommand || availableCommands[0] || ''}
+                onChange={(e) => setTestCommand(e.target.value)}
+                className="w-full text-xs font-mono p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500"
+              >
+                {availableCommands.map((cmd) => (
+                  <option key={cmd} value={cmd}>
+                    {cmd}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Available Tags for the Module */}
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Tags / Grep Expression (Optional)
+                </label>
+                <span className="text-[10px] text-slate-400 font-mono">Param: WEB_TAGS</span>
+              </div>
+              <input
+                type="text"
+                value={webTags}
+                onChange={(e) => setWebTags(e.target.value)}
+                placeholder="e.g. @Smoke, @Regression, @Admin or spec path"
+                className="w-full text-xs p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
+              />
+
+              {/* Tag Quick-Select Chips */}
+              {allAvailableTags.length > 0 && (
+                <div className="mt-2 space-y-1">
+                  <span className="text-[11px] text-slate-400">Available Tags on Jenkins & Test Suite:</span>
+                  <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-1 rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-850">
+                    {allAvailableTags.map((tag) => {
+                      const clean = tag.replace(/^@+/, '');
+                      const isSelected = webTags.includes(clean);
+                      return (
+                        <button
+                          type="button"
+                          key={tag}
+                          onClick={() => {
+                            if (isSelected) {
+                              setWebTags(webTags.replace(clean, '').replace(/,\s*,/g, ',').trim());
+                            } else {
+                              setWebTags(webTags ? `${webTags}, ${clean}` : `@${clean}`);
+                            }
+                          }}
+                          className={`text-[11px] px-2 py-0.5 rounded-md transition-colors font-mono ${
+                            isSelected
+                              ? 'bg-blue-600 text-white font-bold shadow-xs'
+                              : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          @{clean}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </>
+        )}
 
         {/* Git Branch */}
         <div>
@@ -188,50 +436,6 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
             </div>
           </div>
         )}
-
-        {/* Optional Web tags / grep */}
-        <div>
-          <div className="flex items-center justify-between mb-1">
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-              {currentModule?.framework === 'SELENIUM' || currentModule?.jenkinsJobName === 'Saral_Web_Automation'
-                ? 'Cucumber Tag'
-                : 'Web Tags / Spec Grep Expression (Optional)'}
-            </label>
-            {(currentModule?.framework === 'SELENIUM' || currentModule?.jenkinsJobName === 'Saral_Web_Automation') && (
-              <span className="text-[10px] text-slate-400 font-mono">CUCUMBER_TAGS</span>
-            )}
-          </div>
-          <input
-            type="text"
-            value={webTags}
-            onChange={(e) => setWebTags(e.target.value)}
-            placeholder={
-              currentModule?.framework === 'SELENIUM' || currentModule?.jenkinsJobName === 'Saral_Web_Automation'
-                ? 'e.g. Smoke or Regression or Login'
-                : 'e.g. @smoke or test/ui/specs/web/EventCreate.spec.ts'
-            }
-            className="w-full text-xs p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
-          />
-          {(currentModule?.framework === 'SELENIUM' || currentModule?.jenkinsJobName === 'Saral_Web_Automation') && (
-            <div className="flex flex-wrap gap-1.5 mt-2">
-              <span className="text-[11px] text-slate-400 self-center mr-1">Quick Select:</span>
-              {['Smoke', 'Regression', 'Login', 'WithValidNumber', 'DynamicCampaignsCreation'].map((tag) => (
-                <button
-                  type="button"
-                  key={tag}
-                  onClick={() => setWebTags(tag)}
-                  className={`text-[11px] px-2.5 py-1 rounded-md transition-colors ${
-                    webTags === tag
-                      ? 'bg-blue-600 text-white font-semibold'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                  }`}
-                >
-                  @{tag}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
 
         {/* Optional Email Notification */}
         <div>

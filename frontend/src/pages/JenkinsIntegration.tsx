@@ -1,12 +1,18 @@
-import React from 'react';
-import { Server, CheckCircle2, XCircle, RotateCw, ExternalLink, Terminal, Shield } from 'lucide-react';
-import { useJenkinsStatus, useJenkinsJob, useJenkinsJobParameters } from '../api/hooks';
+import React, { useState } from 'react';
+import { Server, CheckCircle2, XCircle, RotateCw, ExternalLink, Terminal, Shield, Layers } from 'lucide-react';
+import { useJenkinsStatus, useJenkinsJob, useJenkinsJobParameters, useJenkinsJobs } from '../api/hooks';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 
 export const JenkinsIntegration: React.FC = () => {
   const { data: status, isLoading, refetch } = useJenkinsStatus();
-  const { data: jobData } = useJenkinsJob('event_module_automation');
-  const { data: paramsData } = useJenkinsJobParameters('event_module_automation');
+  const { data: jobsData } = useJenkinsJobs();
+  const jobsList = jobsData?.jobs || [];
+
+  const [selectedJob, setSelectedJob] = useState('event_module_automation');
+
+  const activeJob = selectedJob || (jobsList[0]?.name ?? 'event_module_automation');
+  const { data: jobData } = useJenkinsJob(activeJob);
+  const { data: paramsData } = useJenkinsJobParameters(activeJob);
 
   const job = jobData?.job;
   const parameters = paramsData?.parameters || [];
@@ -79,14 +85,38 @@ export const JenkinsIntegration: React.FC = () => {
 
       {/* Discovered Pipeline Parameters */}
       <div className="card p-5">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
           <div>
-            <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
-              Discovered Jenkins Pipeline Parameters
+            <h3 className="font-semibold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+              <Layers className="w-4 h-4 text-blue-500" />
+              <span>Discovered Jenkins Pipeline Parameters</span>
             </h3>
             <p className="text-xs text-slate-400">
-              Parameters extracted directly from the Jenkinsfile for <code>event_module_automation</code>
+              Live parameters extracted directly from Jenkins for <code>{activeJob}</code>
             </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-slate-400 font-medium">Select Job:</span>
+            <select
+              value={activeJob}
+              onChange={(e) => setSelectedJob(e.target.value)}
+              className="text-xs font-mono p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+            >
+              {(jobsList.length > 0 ? jobsList : [
+                { name: 'event_module_automation' },
+                { name: 'Saral_Web_Automation' },
+                { name: 'form_builder_automation' },
+                { name: 'mann_ki_baat_automation' },
+                { name: 'saral_attendance_automation' },
+                { name: 'saral-android-automation' },
+                { name: 'voters_outreach_automation' },
+              ]).map((j: any) => (
+                <option key={j.name} value={j.name}>
+                  {j.name}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 

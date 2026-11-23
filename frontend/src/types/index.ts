@@ -48,6 +48,7 @@ export interface AutomationModule {
   framework: Framework;
   environment: 'staging';
   testCommands: string[];
+  availableTags?: string[];
   browserSupport?: string;
   tags?: string;
   color?: string;

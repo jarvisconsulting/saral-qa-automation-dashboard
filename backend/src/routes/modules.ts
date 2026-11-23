@@ -62,7 +62,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction): Promise
     // Enrich with execution stats and discovered test cases count
     const enriched = await Promise.all(
       modules.map(async (m) => {
-        const [stats, lastExec, testCasesCount] = await Promise.all([
+        const [stats, lastExec, testCasesCount, testCases] = await Promise.all([
           prisma.execution.aggregate({
             where: { moduleId: m.id, status: { notIn: ['PENDING', 'QUEUED'] } },
             _sum: { passedTests: true, failedTests: true, skippedTests: true, totalTests: true },
@@ -76,14 +76,44 @@ router.get('/', async (req: Request, res: Response, next: NextFunction): Promise
           prisma.testCase.count({
             where: { moduleId: m.id, isActive: true },
           }),
+          prisma.testCase.findMany({
+            where: { moduleId: m.id, isActive: true },
+            select: { tags: true },
+          }),
         ]);
 
         const totalTests = stats._sum.totalTests || 0;
         const passed = stats._sum.passedTests || 0;
 
+        const tagSet = new Set<string>();
+        if (m.tags) {
+          try {
+            const parsed = JSON.parse(m.tags);
+            if (Array.isArray(parsed)) {
+              parsed.forEach((t) => tagSet.add(String(t).replace(/^@+/, '').trim()));
+            }
+          } catch {
+            m.tags.split(',').forEach((t) => tagSet.add(t.replace(/^@+/, '').trim()));
+          }
+        }
+        testCases.forEach((tc) => {
+          if (tc.tags) {
+            try {
+              const parsed = JSON.parse(tc.tags);
+              if (Array.isArray(parsed)) {
+                parsed.forEach((t) => tagSet.add(String(t).replace(/^@+/, '').trim()));
+              }
+            } catch {
+              tc.tags.split(',').forEach((t) => tagSet.add(t.replace(/^@+/, '').trim()));
+            }
+          }
+        });
+        const availableTags = Array.from(tagSet).filter(Boolean);
+
         return {
           ...m,
           testCommands: JSON.parse(m.testCommands || '[]'),
+          availableTags,
           totalExecutions: stats._count.id,
           totalTests,
           passedTests: passed,
@@ -158,16 +188,47 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction): Prom
       return;
     }
 
-    const executions = await prisma.execution.findMany({
-      where: { moduleId: module.id },
-      take: 20,
-      orderBy: { createdAt: 'desc' },
+    const [executions, testCases] = await Promise.all([
+      prisma.execution.findMany({
+        where: { moduleId: module.id },
+        take: 20,
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.testCase.findMany({
+        where: { moduleId: module.id, isActive: true },
+        select: { tags: true },
+      }),
+    ]);
+
+    const tagSet = new Set<string>();
+    if (module.tags) {
+      try {
+        const parsed = JSON.parse(module.tags);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((t) => tagSet.add(String(t).replace(/^@+/, '').trim()));
+        }
+      } catch {
+        module.tags.split(',').forEach((t) => tagSet.add(t.replace(/^@+/, '').trim()));
+      }
+    }
+    testCases.forEach((tc) => {
+      if (tc.tags) {
+        try {
+          const parsed = JSON.parse(tc.tags);
+          if (Array.isArray(parsed)) {
+            parsed.forEach((t) => tagSet.add(String(t).replace(/^@+/, '').trim()));
+          }
+        } catch {
+          tc.tags.split(',').forEach((t) => tagSet.add(t.replace(/^@+/, '').trim()));
+        }
+      }
     });
 
     res.json({
       module: {
         ...module,
         testCommands: JSON.parse(module.testCommands || '[]'),
+        availableTags: Array.from(tagSet).filter(Boolean),
         discoveredCasesCount: module._count.testCases,
       },
       executions,
