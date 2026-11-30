@@ -9,6 +9,7 @@ import {
   GITHUB_TOKEN,
   GITHUB_REPO_OWNER,
   GITHUB_REPO_NAME,
+  NODE_ENV,
 } from '../config';
 
 const router = Router();
@@ -23,10 +24,12 @@ router.get('/', async (req: Request, res: Response, next: NextFunction): Promise
     // Add read-only integration status (no credentials leaked)
     result['jenkinsConfigured'] = !!(JENKINS_URL && JENKINS_USER && JENKINS_TOKEN);
     result['githubConfigured'] = !!(GITHUB_TOKEN && GITHUB_REPO_OWNER);
-    result['environment'] = 'staging';
+    result['environment'] = NODE_ENV;
     result['jenkinsUrl'] = JENKINS_URL;
     result['jenkinsJobName'] = JENKINS_JOB_NAME;
-    result['githubRepo'] = `${GITHUB_REPO_OWNER || 'saral'}/${GITHUB_REPO_NAME || 'saral-automation'}`;
+    result['githubRepo'] = GITHUB_REPO_OWNER && GITHUB_REPO_NAME
+      ? `${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}`
+      : (GITHUB_REPO_NAME || '');
     res.json({ settings: result });
   } catch (err) { next(err); }
 });

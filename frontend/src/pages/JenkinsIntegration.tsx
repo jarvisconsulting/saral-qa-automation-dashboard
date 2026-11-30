@@ -75,13 +75,47 @@ export const JenkinsIntegration: React.FC = () => {
         </div>
 
         {!status?.connected && (
-          <div className="mt-4 p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/40 text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
-            <p className="font-semibold mb-1">Jenkins Connection Configuration:</p>
-            <p>
-              Verify that <code>JENKINS_URL</code>, <code>JENKINS_USER</code>, and{' '}
-              <code>JENKINS_TOKEN</code> are configured in <code>backend/.env</code>. The dashboard
-              communicates securely with the Jenkins REST API without exposing credentials to the
-              browser.
+          <div className="mt-4 p-4 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/40 text-xs text-amber-800 dark:text-amber-300 leading-relaxed space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="font-semibold text-amber-900 dark:text-amber-200">
+                Jenkins Connection Diagnostics:
+              </p>
+              <button
+                type="button"
+                onClick={() => refetch()}
+                className="px-2.5 py-1 text-[11px] bg-amber-200/80 dark:bg-amber-900/60 hover:bg-amber-300 dark:hover:bg-amber-800 text-amber-900 dark:text-amber-100 rounded font-medium transition-colors"
+              >
+                Retry Connection
+              </button>
+            </div>
+
+            {/* Environment Variable Detection */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 py-1 text-[11px] font-mono">
+              <div className="flex items-center gap-1.5 p-2 rounded bg-white/70 dark:bg-slate-900/50 border border-amber-200/60 dark:border-amber-900/40">
+                <span>{status?.hasUrl ? '✅' : '❌'}</span>
+                <span>JENKINS_URL: {status?.hasUrl ? 'Detected' : 'Missing'}</span>
+              </div>
+              <div className="flex items-center gap-1.5 p-2 rounded bg-white/70 dark:bg-slate-900/50 border border-amber-200/60 dark:border-amber-900/40">
+                <span>{status?.hasUser ? '✅' : '❌'}</span>
+                <span>JENKINS_USER: {status?.hasUser ? 'Detected' : 'Missing'}</span>
+              </div>
+              <div className="flex items-center gap-1.5 p-2 rounded bg-white/70 dark:bg-slate-900/50 border border-amber-200/60 dark:border-amber-900/40">
+                <span>{status?.hasToken ? '✅' : '❌'}</span>
+                <span>JENKINS_TOKEN: {status?.hasToken ? 'Detected' : 'Missing'}</span>
+              </div>
+            </div>
+
+            {/* Exact Error Feedback */}
+            {status?.error && (
+              <div className="p-2.5 rounded bg-red-100/90 dark:bg-red-950/70 border border-red-300 dark:border-red-900/60 text-red-800 dark:text-red-200 font-mono text-[11px] break-all">
+                <span className="font-bold">Failure Reason:</span> {status.error}
+              </div>
+            )}
+
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Target Server:{' '}
+              <code className="text-amber-700 dark:text-amber-300">{status?.url || jenkinsUrl || 'Not configured'}</code>.
+              Configure these in Google Cloud Run environment variables (production) or <code>backend/.env</code> (local).
             </p>
           </div>
         )}

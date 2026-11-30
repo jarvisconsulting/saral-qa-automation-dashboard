@@ -1,5 +1,12 @@
+import https from 'https';
 import axios, { AxiosInstance } from 'axios';
-import { JENKINS_URL, JENKINS_USER, JENKINS_TOKEN, JENKINS_JOB_NAME } from '../config';
+import {
+  JENKINS_URL,
+  JENKINS_USER,
+  JENKINS_TOKEN,
+  JENKINS_JOB_NAME,
+  JENKINS_INSECURE_SKIP_VERIFY,
+} from '../config';
 
 export interface JenkinsBuildInfo {
   number: number;
@@ -45,8 +52,11 @@ class JenkinsService {
         username: JENKINS_USER,
         password: JENKINS_TOKEN,
       },
-      timeout: 30000,
+      timeout: 20000,
       headers: { 'Content-Type': 'application/json' },
+      httpsAgent: new https.Agent({
+        rejectUnauthorized: !JENKINS_INSECURE_SKIP_VERIFY,
+      }),
     });
   }
 
@@ -54,16 +64,65 @@ class JenkinsService {
     return !!(JENKINS_URL && JENKINS_USER && JENKINS_TOKEN);
   }
 
-  async checkConnection(): Promise<{ connected: boolean; version?: string; error?: string; url?: string }> {
-    if (!this.isConfigured) {
-      return { connected: false, error: 'Jenkins not configured. Set JENKINS_URL, JENKINS_USER, JENKINS_TOKEN in environment variables', url: JENKINS_URL };
+  async checkConnection(): Promise<{
+    connected: boolean;
+    version?: string;
+    error?: string;
+    url?: string;
+    hasUrl: boolean;
+    hasUser: boolean;
+    hasToken: boolean;
+  }> {
+    const hasUrl = !!JENKINS_URL;
+    const hasUser = !!JENKINS_USER;
+    const hasToken = !!JENKINS_TOKEN;
+
+    if (!hasUrl || !hasUser || !hasToken) {
+      const missing = [
+        !hasUrl && 'JENKINS_URL',
+        !hasUser && 'JENKINS_USER',
+        !hasToken && 'JENKINS_TOKEN',
+      ].filter(Boolean).join(', ');
+      const errorMsg = `Missing environment variables: ${missing}`;
+      console.warn(`[Jenkins] Config check failed: ${errorMsg}`);
+      return {
+        connected: false,
+        error: errorMsg,
+        url: JENKINS_URL,
+        hasUrl,
+        hasUser,
+        hasToken,
+      };
     }
+
     try {
+      console.log(`[Jenkins] Testing connection to '${JENKINS_URL}' (user: '${JENKINS_USER}')...`);
       const response = await this.client.get('/api/json', { params: { tree: 'mode,nodeDescription' } });
       const version = response.headers['x-jenkins'] || 'unknown';
-      return { connected: true, version, url: JENKINS_URL };
+      console.log(`[Jenkins] Connection successful! Version: ${version}`);
+      return { connected: true, version, url: JENKINS_URL, hasUrl, hasUser, hasToken };
     } catch (err: any) {
-      return { connected: false, error: err.message || 'Connection failed', url: JENKINS_URL };
+      let errMsg = err.message || 'Connection failed';
+      if (err.response?.status === 401) {
+        errMsg = 'Authentication failed (HTTP 401): Invalid JENKINS_USER or JENKINS_TOKEN / API token';
+      } else if (err.response?.status === 403) {
+        errMsg = 'Access forbidden (HTTP 403): User lacks permission or Jenkins CSRF / Crumb protection blocked the request';
+      } else if (err.response?.status === 404) {
+        errMsg = `Jenkins API not found (HTTP 404) at ${JENKINS_URL}/api/json. Please verify JENKINS_URL`;
+      } else if (err.code === 'ECONNREFUSED') {
+        errMsg = `Connection refused at ${JENKINS_URL}. The Jenkins server is not accepting connections on this port`;
+      } else if (err.code === 'ETIMEDOUT' || err.code === 'ECONNABORTED') {
+        errMsg = `Connection timed out connecting to ${JENKINS_URL}. Cloud Run cannot reach Jenkins over the network (check firewall / VPC network route)`;
+      } else if (err.code === 'ENOTFOUND') {
+        errMsg = `DNS lookup failed for ${JENKINS_URL}. Hostname cannot be resolved`;
+      } else if (err.message && (err.message.includes('self-signed') || err.message.includes('certificate') || err.code === 'DEPTH_ZERO_SELF_SIGNED_CERT')) {
+        errMsg = `SSL Certificate verification failed: ${err.message}. If using a self-signed cert, set JENKINS_INSECURE_SKIP_VERIFY=true in Cloud Run env`;
+      } else if (err.response?.data?.message) {
+        errMsg = `${err.response.data.message} (HTTP ${err.response.status})`;
+      }
+
+      console.error(`[Jenkins] Connection test failed: ${errMsg}`);
+      return { connected: false, error: errMsg, url: JENKINS_URL, hasUrl, hasUser, hasToken };
     }
   }
 

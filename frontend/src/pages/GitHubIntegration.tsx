@@ -94,7 +94,7 @@ export const GitHubIntegration: React.FC = () => {
               </div>
               <div>
                 <span className="text-slate-500">Secret:</span>{' '}
-                <span className="text-amber-400">Configured via GITHUB_WEBHOOK_SECRET in .env</span>
+                <span className="text-amber-400">Configured via GITHUB_WEBHOOK_SECRET in environment variables / .env</span>
               </div>
               <div>
                 <span className="text-slate-500">Events:</span> Just the <code>push</code> event

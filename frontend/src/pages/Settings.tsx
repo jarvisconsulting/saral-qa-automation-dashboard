@@ -109,8 +109,8 @@ export const Settings: React.FC = () => {
             />
           </div>
           <p className="text-[11px] text-slate-400 italic">
-            To update Jenkins credentials, modify <code>JENKINS_USER</code> and{' '}
-            <code>JENKINS_TOKEN</code> in <code>backend/.env</code> and restart the server.
+            To update Jenkins credentials, configure <code>JENKINS_USER</code> and{' '}
+            <code>JENKINS_TOKEN</code> in your environment variables (Cloud Run) or <code>backend/.env</code> (local).
           </p>
         </div>
       </div>
@@ -132,8 +132,8 @@ export const Settings: React.FC = () => {
             />
           </div>
           <p className="text-[11px] text-slate-400 italic">
-            To update GitHub credentials, modify <code>GITHUB_TOKEN</code> and{' '}
-            <code>GITHUB_WEBHOOK_SECRET</code> in <code>backend/.env</code>.
+            To update GitHub credentials, configure <code>GITHUB_TOKEN</code> and{' '}
+            <code>GITHUB_WEBHOOK_SECRET</code> in your environment variables (Cloud Run) or <code>backend/.env</code> (local).
           </p>
         </div>
       </div>

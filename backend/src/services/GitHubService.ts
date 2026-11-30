@@ -39,7 +39,7 @@ class GitHubService {
 
   async checkConnection(): Promise<{ connected: boolean; rateLimitRemaining?: number; error?: string; repo?: string }> {
     if (!this.isConfigured) {
-      return { connected: false, error: 'GitHub not configured. Set GITHUB_TOKEN, GITHUB_REPO_OWNER, GITHUB_REPO_NAME in .env' };
+      return { connected: false, error: 'GitHub not configured. Set GITHUB_TOKEN, GITHUB_REPO_OWNER, GITHUB_REPO_NAME in environment variables' };
     }
     try {
       const response = await this.client.get('/rate_limit');

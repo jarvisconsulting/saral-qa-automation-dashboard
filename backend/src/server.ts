@@ -6,7 +6,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 
-import { PORT, CORS_ORIGIN } from './config';
+import { PORT, CORS_ORIGIN, NODE_ENV } from './config';
 import { errorHandler } from './middleware/errorHandler';
 import { webSocketService } from './services/WebSocketService';
 import { schedulerService } from './services/SchedulerService';
@@ -35,7 +35,9 @@ app.use(
 );
 app.use(cors({
   origin: (origin, callback) => {
-    if (!origin || origin.includes('localhost') || origin.includes('127.0.0.1')) {
+    if (!origin || CORS_ORIGIN === '*' || origin.includes('localhost') || origin.includes('127.0.0.1')) {
+      callback(null, true);
+    } else if (CORS_ORIGIN.split(',').map((o) => o.trim()).includes(origin)) {
       callback(null, true);
     } else {
       callback(null, true);
@@ -67,7 +69,7 @@ app.get('/health', (req, res) => {
     status: 'healthy',
     timestamp: new Date().toISOString(),
     uptime: process.uptime(),
-    environment: 'staging',
+    environment: NODE_ENV,
     notice: 'Automation coverage currently available for Staging environment only.',
   });
 });
@@ -110,7 +112,7 @@ server.listen(Number(PORT), '0.0.0.0', async () => {
   console.log(`================================================`);
   console.log(`  Saral QA Automation Dashboard API Server      `);
   console.log(`  Port: ${PORT}                                 `);
-  console.log(`  Environment: STAGING ONLY                     `);
+  console.log(`  Environment: ${NODE_ENV}                      `);
   console.log(`================================================`);
 
   try {

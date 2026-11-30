@@ -178,6 +178,10 @@ export interface JenkinsStatus {
   connected: boolean;
   version?: string;
   error?: string;
+  url?: string;
+  hasUrl?: boolean;
+  hasUser?: boolean;
+  hasToken?: boolean;
 }
 
 export interface GitHubStatus {
