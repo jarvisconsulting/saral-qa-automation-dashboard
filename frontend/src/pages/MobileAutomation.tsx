@@ -1,12 +1,16 @@
 import React, { useState } from 'react';
 import { Smartphone, Play, ExternalLink, ShieldAlert, CheckCircle2, Cpu, Video } from 'lucide-react';
 import { TriggerModal } from '../components/executions/TriggerModal';
-import { useExecutions } from '../api/hooks';
+import { useExecutions, useSettings } from '../api/hooks';
 import { StatusBadge } from '../components/ui/StatusBadge';
 
 export const MobileAutomation: React.FC = () => {
   const [isTriggerOpen, setIsTriggerOpen] = useState(false);
   const { data: runsData } = useExecutions({ limit: 20 });
+  const { data: settingsData } = useSettings();
+
+  const jenkinsUrl = settingsData?.settings?.jenkinsUrl || '';
+  const jenkinsHost = jenkinsUrl ? (() => { try { return new URL(jenkinsUrl).host; } catch { return jenkinsUrl; } })() : '';
 
   // Filter mobile executions
   const mobileRuns = (runsData?.data || []).filter(
@@ -56,7 +60,7 @@ export const MobileAutomation: React.FC = () => {
           <div className="space-y-2 text-xs text-slate-600 dark:text-slate-400">
             <div>
               <span className="font-semibold text-slate-800 dark:text-slate-200">Execution Host:</span>{' '}
-              Linux VM (<code>34.131.246.72</code>)
+              <code className="font-mono">{jenkinsUrl || 'Configured via JENKINS_URL'}</code>
             </div>
             <div>
               <span className="font-semibold text-slate-800 dark:text-slate-200">App Distribution:</span>{' '}
@@ -74,16 +78,20 @@ export const MobileAutomation: React.FC = () => {
 
           <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
             <span className="text-[11px] text-slate-400">Live Device Screen:</span>
-            <a
-              href="http://34.131.246.72:6080/vnc.html"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-xs text-blue-600 dark:text-blue-400 font-semibold hover:underline flex items-center gap-1"
-            >
-              <Video className="w-3.5 h-3.5" />
-              <span>Open noVNC Live Stream</span>
-              <ExternalLink className="w-3 h-3" />
-            </a>
+            {jenkinsHost ? (
+              <a
+                href={`http://${jenkinsHost.split(':')[0]}:6080/vnc.html`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs text-blue-600 dark:text-blue-400 font-semibold hover:underline flex items-center gap-1"
+              >
+                <Video className="w-3.5 h-3.5" />
+                <span>Open noVNC Live Stream</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            ) : (
+              <span className="text-xs text-slate-400">Available on VM port 6080</span>
+            )}
           </div>
         </div>
 

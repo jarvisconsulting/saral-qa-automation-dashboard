@@ -205,6 +205,7 @@ async function main() {
   // Create initial historical executions to display real historical trends and failure reports
   const eventMod = await prisma.automationModule.findUnique({ where: { name: 'event-module-automation' } });
   if (eventMod) {
+    const baseJenkinsUrl = (process.env.JENKINS_URL || '').replace(/\/+$/, '');
     const historicalRuns = [
       {
         jenkinsBuildNumber: 42,
@@ -219,7 +220,7 @@ async function main() {
         duration: 245,
         startTime: new Date(Date.now() - 2 * 24 * 3600 * 1000),
         endTime: new Date(Date.now() - 2 * 24 * 3600 * 1000 + 245000),
-        allureReportUrl: 'http://34.131.246.72:8080/job/event-module-automation/42/allure/',
+        allureReportUrl: baseJenkinsUrl ? `${baseJenkinsUrl}/job/event-module-automation/42/allure/` : null,
       },
       {
         jenkinsBuildNumber: 43,
@@ -234,7 +235,7 @@ async function main() {
         duration: 310,
         startTime: new Date(Date.now() - 1 * 24 * 3600 * 1000),
         endTime: new Date(Date.now() - 1 * 24 * 3600 * 1000 + 310000),
-        allureReportUrl: 'http://34.131.246.72:8080/job/event-module-automation/43/allure/',
+        allureReportUrl: baseJenkinsUrl ? `${baseJenkinsUrl}/job/event-module-automation/43/allure/` : null,
       },
       {
         jenkinsBuildNumber: 44,
@@ -255,7 +256,7 @@ async function main() {
           error: 'Firebase APK download or emulator launch timeout',
           failedSpecs: ['android-smoke-flow.spec.ts'],
         }),
-        allureReportUrl: 'http://34.131.246.72:8080/job/event-module-automation/44/allure/',
+        allureReportUrl: baseJenkinsUrl ? `${baseJenkinsUrl}/job/event-module-automation/44/allure/` : null,
       },
       {
         jenkinsBuildNumber: 45,
@@ -270,7 +271,7 @@ async function main() {
         duration: 180,
         startTime: new Date(Date.now() - 2 * 3600 * 1000),
         endTime: new Date(Date.now() - 2 * 3600 * 1000 + 180000),
-        allureReportUrl: 'http://34.131.246.72:8080/job/event-module-automation/45/allure/',
+        allureReportUrl: baseJenkinsUrl ? `${baseJenkinsUrl}/job/event-module-automation/45/allure/` : null,
       },
     ];
 

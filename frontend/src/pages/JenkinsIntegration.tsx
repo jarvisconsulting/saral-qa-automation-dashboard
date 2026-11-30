@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { Server, CheckCircle2, XCircle, RotateCw, ExternalLink, Terminal, Shield, Layers } from 'lucide-react';
-import { useJenkinsStatus, useJenkinsJob, useJenkinsJobParameters, useJenkinsJobs } from '../api/hooks';
+import { useJenkinsStatus, useJenkinsJob, useJenkinsJobParameters, useJenkinsJobs, useSettings } from '../api/hooks';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 
 export const JenkinsIntegration: React.FC = () => {
   const { data: status, isLoading, refetch } = useJenkinsStatus();
+  const { data: settingsData } = useSettings();
   const { data: jobsData } = useJenkinsJobs();
   const jobsList = jobsData?.jobs || [];
 
@@ -17,6 +18,9 @@ export const JenkinsIntegration: React.FC = () => {
   const job = jobData?.job;
   const parameters = paramsData?.parameters || [];
 
+  const jenkinsUrl = (status as any)?.url || settingsData?.settings?.jenkinsUrl || '';
+  const jenkinsHost = jenkinsUrl ? (() => { try { return new URL(jenkinsUrl).host; } catch { return jenkinsUrl; } })() : '';
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -27,7 +31,7 @@ export const JenkinsIntegration: React.FC = () => {
             <span>Jenkins Linux VM Pipeline Integration</span>
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Direct integration with the primary QA execution server (<code>34.131.246.72</code>)
+            Direct integration with QA execution pipeline ({jenkinsUrl ? <code className="font-mono">{jenkinsUrl}</code> : <span>configured via JENKINS_URL</span>})
           </p>
         </div>
 
@@ -54,7 +58,7 @@ export const JenkinsIntegration: React.FC = () => {
                 {status?.connected ? 'Connected to Jenkins Server' : 'Jenkins Disconnected'}
               </h3>
               <p className="text-xs text-slate-400 font-mono mt-0.5">
-                Target: http://34.131.246.72:8080 • Primary Pipeline: <code>event-module-automation</code>
+                Target: {jenkinsUrl || 'Configured via JENKINS_URL'} • Primary Pipeline: <code>{activeJob}</code>
               </p>
             </div>
           </div>
@@ -175,8 +179,8 @@ export const JenkinsIntegration: React.FC = () => {
               (Ubuntu Server)
             </div>
             <div>
-              <span className="font-semibold text-slate-800 dark:text-slate-200">Host IP:</span>{' '}
-              <code>34.131.246.72</code>
+              <span className="font-semibold text-slate-800 dark:text-slate-200">Jenkins URL:</span>{' '}
+              <code className="font-mono">{jenkinsUrl || 'Configured via JENKINS_URL'}</code>
             </div>
             <div>
               <span className="font-semibold text-slate-800 dark:text-slate-200">Target URL:</span>{' '}
@@ -194,14 +198,18 @@ export const JenkinsIntegration: React.FC = () => {
             </div>
             <div>
               <span className="font-semibold text-slate-800 dark:text-slate-200">noVNC URL:</span>{' '}
-              <a
-                href="http://34.131.246.72:6080/vnc.html"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-blue-600 dark:text-blue-400 hover:underline"
-              >
-                http://34.131.246.72:6080/vnc.html
-              </a>
+              {jenkinsHost ? (
+                <a
+                  href={`http://${jenkinsHost.split(':')[0]}:6080/vnc.html`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  http://{jenkinsHost.split(':')[0]}:6080/vnc.html
+                </a>
+              ) : (
+                <span className="text-slate-400">Available on VM port 6080</span>
+              )}
             </div>
             <div>
               <span className="font-semibold text-slate-800 dark:text-slate-200">Android SDK:</span>{' '}

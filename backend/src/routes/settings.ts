@@ -1,6 +1,15 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import prisma from '../db/client';
 import { authenticate, requireAdmin, AuthRequest } from '../middleware/auth';
+import {
+  JENKINS_URL,
+  JENKINS_USER,
+  JENKINS_TOKEN,
+  JENKINS_JOB_NAME,
+  GITHUB_TOKEN,
+  GITHUB_REPO_OWNER,
+  GITHUB_REPO_NAME,
+} from '../config';
 
 const router = Router();
 
@@ -12,12 +21,12 @@ router.get('/', async (req: Request, res: Response, next: NextFunction): Promise
       try { result[s.key] = JSON.parse(s.value); } catch { result[s.key] = s.value; }
     }
     // Add read-only integration status (no credentials leaked)
-    result['jenkinsConfigured'] = !!(process.env.JENKINS_URL && process.env.JENKINS_USER && process.env.JENKINS_TOKEN);
-    result['githubConfigured'] = !!(process.env.GITHUB_TOKEN && process.env.GITHUB_REPO_OWNER);
+    result['jenkinsConfigured'] = !!(JENKINS_URL && JENKINS_USER && JENKINS_TOKEN);
+    result['githubConfigured'] = !!(GITHUB_TOKEN && GITHUB_REPO_OWNER);
     result['environment'] = 'staging';
-    result['jenkinsUrl'] = process.env.JENKINS_URL || 'http://34.131.246.72:8080';
-    result['jenkinsJobName'] = process.env.JENKINS_JOB_NAME || 'event-module-automation';
-    result['githubRepo'] = `${process.env.GITHUB_REPO_OWNER || 'saral'}/${process.env.GITHUB_REPO_NAME || 'saral-automation'}`;
+    result['jenkinsUrl'] = JENKINS_URL;
+    result['jenkinsJobName'] = JENKINS_JOB_NAME;
+    result['githubRepo'] = `${GITHUB_REPO_OWNER || 'saral'}/${GITHUB_REPO_NAME || 'saral-automation'}`;
     res.json({ settings: result });
   } catch (err) { next(err); }
 });

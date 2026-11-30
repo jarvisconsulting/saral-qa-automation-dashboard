@@ -14,7 +14,7 @@ services:
       - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:password@postgres:5432/saral_qa?schema=public}
       - JWT_SECRET=${JWT_SECRET:-saral_dashboard_jwt_secret_change_in_production}
       - CORS_ORIGIN=*
-      - JENKINS_URL=${JENKINS_URL:-http://34.131.246.72:8080}
+      - JENKINS_URL=${JENKINS_URL:-}
       - JENKINS_USER=${JENKINS_USER:-}
       - JENKINS_TOKEN=${JENKINS_TOKEN:-}
       - JENKINS_JOB_NAME=${JENKINS_JOB_NAME:-event-module-automation}

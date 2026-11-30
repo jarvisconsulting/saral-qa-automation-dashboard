@@ -54,16 +54,16 @@ class JenkinsService {
     return !!(JENKINS_URL && JENKINS_USER && JENKINS_TOKEN);
   }
 
-  async checkConnection(): Promise<{ connected: boolean; version?: string; error?: string }> {
+  async checkConnection(): Promise<{ connected: boolean; version?: string; error?: string; url?: string }> {
     if (!this.isConfigured) {
-      return { connected: false, error: 'Jenkins not configured. Set JENKINS_URL, JENKINS_USER, JENKINS_TOKEN in .env' };
+      return { connected: false, error: 'Jenkins not configured. Set JENKINS_URL, JENKINS_USER, JENKINS_TOKEN in environment variables', url: JENKINS_URL };
     }
     try {
       const response = await this.client.get('/api/json', { params: { tree: 'mode,nodeDescription' } });
       const version = response.headers['x-jenkins'] || 'unknown';
-      return { connected: true, version };
+      return { connected: true, version, url: JENKINS_URL };
     } catch (err: any) {
-      return { connected: false, error: err.message || 'Connection failed' };
+      return { connected: false, error: err.message || 'Connection failed', url: JENKINS_URL };
     }
   }
 

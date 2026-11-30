@@ -30,6 +30,9 @@ pnpm-debug.log*
 lerna-debug.log*
 
 # Database & local data
+saral_qa_dump.sql
+*.dump
+dump.sql
 *.db
 */*.db
 **/*.db

@@ -4,6 +4,7 @@ import { jenkinsService } from './JenkinsService';
 import { buildPollerService } from './BuildPollerService';
 import { webSocketService } from './WebSocketService';
 import { gitHubSyncService } from './GitHubSyncService';
+import { JENKINS_URL } from '../config';
 
 class SchedulerService {
   private jobs: Map<string, cron.ScheduledTask> = new Map();
@@ -106,7 +107,7 @@ class SchedulerService {
 
         const buildNumber = await jenkinsService.waitForBuildStart(queueItemId);
         if (buildNumber) {
-          const buildUrl = `${process.env.JENKINS_URL}/job/${schedule.module.jenkinsJobName}/${buildNumber}/`;
+          const buildUrl = `${JENKINS_URL}/job/${schedule.module.jenkinsJobName}/${buildNumber}/`;
           await prisma.execution.update({
             where: { id: execution.id },
             data: {

@@ -1,4 +1,5 @@
 import prisma from '../db/client';
+import { JENKINS_URL } from '../config';
 import { jenkinsService } from './JenkinsService';
 import { webSocketService } from './WebSocketService';
 import { logParserService } from './LogParserService';
@@ -269,7 +270,9 @@ class BuildPollerService {
             moduleId: mod.id,
             jenkinsJobName: mod.jenkinsJobName,
             jenkinsBuildNumber: build.number,
-            jenkinsBuildUrl: buildInfo.url || build.url,
+            jenkinsBuildUrl: JENKINS_URL
+              ? `${JENKINS_URL.replace(/\/+$/, '')}/job/${encodeURIComponent(mod.jenkinsJobName!)}/${build.number}/`
+              : (buildInfo.url || build.url),
             testCommand,
             triggerType,
             platform: mod.platform,
@@ -355,7 +358,9 @@ class BuildPollerService {
           moduleId: mod.id,
           jenkinsJobName: mod.jenkinsJobName,
           jenkinsBuildNumber: build.number,
-          jenkinsBuildUrl: buildInfo.url || build.url,
+          jenkinsBuildUrl: JENKINS_URL
+            ? `${JENKINS_URL.replace(/\/+$/, '')}/job/${encodeURIComponent(mod.jenkinsJobName!)}/${build.number}/`
+            : (buildInfo.url || build.url),
           testCommand,
           triggerType,
           platform: mod.platform,

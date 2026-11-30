@@ -94,7 +94,8 @@ export const Settings: React.FC = () => {
             <input
               type="text"
               readOnly
-              value={settings.jenkinsUrl || 'http://34.131.246.72:8080'}
+              value={settings.jenkinsUrl || ''}
+              placeholder="Configured via JENKINS_URL environment variable"
               className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-850 font-mono text-slate-600 dark:text-slate-300"
             />
           </div>

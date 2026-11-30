@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import prisma from '../db/client';
+import { JENKINS_URL } from '../config';
 import { jenkinsService } from '../services/JenkinsService';
 import { buildPollerService } from '../services/BuildPollerService';
 import { webSocketService } from '../services/WebSocketService';
@@ -117,7 +118,7 @@ router.post('/', authenticate, requireAdmin, async (req: AuthRequest, res: Respo
         (async () => {
           const buildNumber = await jenkinsService.waitForBuildStart(queueItemId, 180000);
           if (buildNumber) {
-            const buildUrl = `${process.env.JENKINS_URL}/job/${module.jenkinsJobName}/${buildNumber}/`;
+            const buildUrl = JENKINS_URL ? `${JENKINS_URL}/job/${encodeURIComponent(module.jenkinsJobName!)}/${buildNumber}/` : '';
             await prisma.execution.update({
               where: { id: execution.id },
               data: { jenkinsBuildNumber: buildNumber, jenkinsBuildUrl: buildUrl, status: 'RUNNING' },
