@@ -60,6 +60,14 @@ class JenkinsService {
     });
   }
 
+  private buildJobPath(jobName: string): string {
+    return jobName
+      .split('/')
+      .filter(Boolean)
+      .map((seg) => `/job/${encodeURIComponent(seg)}`)
+      .join('');
+  }
+
   get isConfigured(): boolean {
     return !!(JENKINS_URL && JENKINS_USER && JENKINS_TOKEN);
   }
@@ -127,7 +135,7 @@ class JenkinsService {
   }
 
   async getJobInfo(jobName: string = JENKINS_JOB_NAME): Promise<JenkinsJobInfo> {
-    const response = await this.client.get(`/job/${encodeURIComponent(jobName)}/api/json`, {
+    const response = await this.client.get(`${this.buildJobPath(jobName)}/api/json`, {
       params: {
         tree: 'name,url,description,buildable,color,lastBuild[number,url],lastSuccessfulBuild[number,url],lastFailedBuild[number,url],builds[number,url]{0,20},property[parameterDefinitions[name,type,choices,defaultParameterValue]]',
       },
@@ -137,22 +145,37 @@ class JenkinsService {
 
   async listJobs(): Promise<Array<{ name: string; url: string; color: string }>> {
     const response = await this.client.get('/api/json', {
-      params: { tree: 'jobs[name,url,color,buildable]' },
+      params: { tree: 'jobs[name,fullName,url,color,buildable,jobs[name,fullName,url,color,buildable]]' },
+      timeout: 8000,
     });
-    return response.data.jobs || [];
+    const raw = response.data.jobs || [];
+    const flat: Array<{ name: string; url: string; color: string }> = [];
+    const walk = (items: any[]) => {
+      for (const item of items) {
+        if (Array.isArray(item.jobs)) {
+          walk(item.jobs);
+        } else {
+          flat.push({ name: item.fullName || item.name, url: item.url, color: item.color });
+        }
+      }
+    };
+    walk(raw);
+    return flat;
   }
 
   async getBuildInfo(jobName: string, buildNumber: number): Promise<JenkinsBuildInfo> {
-    const response = await this.client.get(`/job/${encodeURIComponent(jobName)}/${buildNumber}/api/json`, {
+    const response = await this.client.get(`${this.buildJobPath(jobName)}/${buildNumber}/api/json`, {
       params: {
         tree: 'number,url,result,building,duration,timestamp,displayName,description,actions[parameters[name,value],causes[shortDescription,userId,userName]]',
       },
+      timeout: 8000,
     });
     return response.data;
   }
 
-  async getAllRecentBuilds(count: number = 10): Promise<Array<{
+  async getAllRecentBuilds(count: number = 20): Promise<Array<{
     name: string;
+    fullName?: string;
     color: string;
     builds: Array<{
       number: number;
@@ -163,16 +186,49 @@ class JenkinsService {
       result: string | null;
     }>;
   }>> {
+    const buildFields = `builds[number,url,building,timestamp,duration,result]{0,${count}}`;
     const response = await this.client.get('/api/json', {
       params: {
-        tree: `jobs[name,color,builds[number,url,building,timestamp,duration,result]{0,${count}}]`,
+        tree: `jobs[name,fullName,color,${buildFields},jobs[name,fullName,color,${buildFields},jobs[name,fullName,color,${buildFields}]]]`,
       },
+      timeout: 8000,
     });
-    return response.data.jobs || [];
+    const rawJobs = response.data.jobs || [];
+    const flattened: Array<{
+      name: string;
+      fullName?: string;
+      color: string;
+      builds: Array<{
+        number: number;
+        url: string;
+        building: boolean;
+        timestamp: number;
+        duration: number;
+        result: string | null;
+      }>;
+    }> = [];
+
+    const walk = (items: any[]) => {
+      for (const item of items) {
+        if (Array.isArray(item.builds)) {
+          flattened.push({
+            name: item.name,
+            fullName: item.fullName || item.name,
+            color: item.color,
+            builds: item.builds,
+          });
+        }
+        if (Array.isArray(item.jobs)) {
+          walk(item.jobs);
+        }
+      }
+    };
+    walk(rawJobs);
+    return flattened;
   }
 
   async getBuildHistory(jobName: string = JENKINS_JOB_NAME, count: number = 20): Promise<JenkinsBuildInfo[]> {
-    const response = await this.client.get(`/job/${encodeURIComponent(jobName)}/api/json`, {
+    const response = await this.client.get(`${this.buildJobPath(jobName)}/api/json`, {
       params: {
         tree: `builds[number,url,result,building,duration,timestamp,displayName,description]{0,${count}}`,
       },
@@ -182,7 +238,7 @@ class JenkinsService {
 
   async triggerBuild(jobName: string = JENKINS_JOB_NAME, parameters: Record<string, string>): Promise<number> {
     const response = await this.client.post(
-      `/job/${encodeURIComponent(jobName)}/buildWithParameters`,
+      `${this.buildJobPath(jobName)}/buildWithParameters`,
       null,
       {
         params: parameters,
@@ -216,10 +272,14 @@ class JenkinsService {
     return null;
   }
 
+  getBuildUrl(jobName: string, buildNumber: number): string {
+    return JENKINS_URL ? `${JENKINS_URL}${this.buildJobPath(jobName)}/${buildNumber}/` : '';
+  }
+
   async getConsoleLog(jobName: string, buildNumber: number, start: number = 0): Promise<{ text: string; more: boolean; nextStart: number }> {
     try {
       const response = await this.client.get(
-        `/job/${encodeURIComponent(jobName)}/${buildNumber}/logText/progressiveText`,
+        `${this.buildJobPath(jobName)}/${buildNumber}/logText/progressiveText`,
         {
           params: { start },
           responseType: 'text',
@@ -235,14 +295,14 @@ class JenkinsService {
   }
 
   async abortBuild(jobName: string, buildNumber: number): Promise<void> {
-    await this.client.post(`/job/${encodeURIComponent(jobName)}/${buildNumber}/stop`);
+    await this.client.post(`${this.buildJobPath(jobName)}/${buildNumber}/stop`);
   }
 
   async getConsoleText(jobName: string, buildNumber: number): Promise<string> {
     try {
       const response = await this.client.get(
-        `/job/${encodeURIComponent(jobName)}/${buildNumber}/consoleText`,
-        { timeout: 20000, responseType: 'text' }
+        `${this.buildJobPath(jobName)}/${buildNumber}/consoleText`,
+        { timeout: 15000, responseType: 'text' }
       );
       return typeof response.data === 'string' ? response.data : '';
     } catch {
@@ -253,7 +313,8 @@ class JenkinsService {
   async getTestReport(jobName: string, buildNumber: number): Promise<any> {
     try {
       const response = await this.client.get(
-        `/job/${encodeURIComponent(jobName)}/${buildNumber}/testReport/api/json`
+        `${this.buildJobPath(jobName)}/${buildNumber}/testReport/api/json`,
+        { timeout: 8000 }
       );
       return response.data;
     } catch {
@@ -264,11 +325,11 @@ class JenkinsService {
   async getAllureReport(jobName: string, buildNumber: number): Promise<string | null> {
     try {
       const response = await this.client.get(
-        `/job/${encodeURIComponent(jobName)}/${buildNumber}/allure/api/json`,
-        { validateStatus: (s) => s < 500 }
+        `${this.buildJobPath(jobName)}/${buildNumber}/allure/api/json`,
+        { timeout: 6000, validateStatus: (s) => s < 500 }
       );
       if (response.status === 200) {
-        return `${JENKINS_URL}/job/${encodeURIComponent(jobName)}/${buildNumber}/allure/`;
+        return `${JENKINS_URL}${this.buildJobPath(jobName)}/${buildNumber}/allure/`;
       }
     } catch {}
     return null;

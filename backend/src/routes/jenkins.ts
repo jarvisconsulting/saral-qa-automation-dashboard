@@ -93,8 +93,21 @@ router.post('/sync', async (req: Request, res: Response, next: NextFunction): Pr
       res.status(503).json({ error: 'Jenkins not configured' });
       return;
     }
-    await buildPollerService.scanExternalJenkinsBuilds();
-    res.json({ success: true, message: 'Jenkins synchronization completed' });
+    const result = await buildPollerService.scanExternalJenkinsBuilds();
+    await buildPollerService.syncCompletedExecutionsWithoutMetrics();
+    if (result.error) {
+      res.status(502).json({
+        success: false,
+        ...result,
+        error: result.error,
+      });
+      return;
+    }
+    res.json({
+      success: true,
+      ...result,
+      message: `Jenkins synchronization completed (${result.newBuilds} new, ${result.updatedBuilds} updated)`,
+    });
   } catch (err) { next(err); }
 });
 

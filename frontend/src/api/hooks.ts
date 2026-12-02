@@ -255,6 +255,8 @@ export const useSyncJenkins = () => {
       queryClient.invalidateQueries({ queryKey: ['executions'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard-trends'] });
+      queryClient.invalidateQueries({ queryKey: ['failures-report'] });
+      queryClient.invalidateQueries({ queryKey: ['module-stats-report'] });
     },
   });
 };

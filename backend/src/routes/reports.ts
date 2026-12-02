@@ -1,16 +1,24 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import prisma from '../db/client';
+import { buildPollerService } from '../services/BuildPollerService';
 
 const router = Router();
 
 router.get('/failures', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
+    await buildPollerService.ensureRecentSync();
     const days = parseInt(req.query.days as string || '30');
     const since = new Date();
     since.setDate(since.getDate() - days);
 
     const failures = await prisma.execution.findMany({
-      where: { failedTests: { gt: 0 }, createdAt: { gte: since } },
+      where: {
+        failedTests: { gt: 0 },
+        OR: [
+          { startTime: { gte: since } },
+          { startTime: null, createdAt: { gte: since } },
+        ],
+      },
       orderBy: { createdAt: 'desc' },
       include: {
         module: { select: { name: true, displayName: true } },
@@ -25,6 +33,7 @@ router.get('/failures', async (req: Request, res: Response, next: NextFunction):
 
 router.get('/module-stats', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
+    await buildPollerService.ensureRecentSync();
     const modules = await prisma.automationModule.findMany({ where: { isActive: true } });
     const stats = await Promise.all(modules.map(async (m) => {
       const agg = await prisma.execution.aggregate({

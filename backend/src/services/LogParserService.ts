@@ -15,10 +15,13 @@ export interface ParsedTestMetrics {
 }
 
 export class LogParserService {
-  parseLog(logText: string): ParsedTestMetrics {
-    if (!logText) {
+  parseLog(rawLogText: string): ParsedTestMetrics {
+    if (!rawLogText) {
       return { passed: 0, failed: 0, skipped: 0, total: 0, hasExecutionFailure: false, testResults: [] };
     }
+
+    // Strip ANSI color/cursor escape codes so regexes match colored Jenkins console logs reliably
+    const logText = rawLogText.replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, '');
 
     let passed = 0;
     let failed = 0;

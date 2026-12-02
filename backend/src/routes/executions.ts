@@ -23,6 +23,8 @@ const triggerSchema = z.object({
 
 router.get('/', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
+    await buildPollerService.ensureRecentSync();
+
     const page = Math.max(1, parseInt(req.query.page as string || '1'));
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string || '20')));
     const { status, moduleId, triggerType, search } = req.query;

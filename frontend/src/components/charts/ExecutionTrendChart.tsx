@@ -16,11 +16,18 @@ interface ExecutionTrendChartProps {
 
 const CustomTrendTooltip = ({ active, payload, label }: any) => {
   if (active && payload && payload.length) {
+    const row = payload[0]?.payload;
     return (
       <div className="bg-white dark:bg-slate-800 p-3 rounded-lg shadow-xl border border-slate-200 dark:border-slate-700 text-xs space-y-1.5 animate-fadeIn pointer-events-none">
         <span className="font-bold text-slate-700 dark:text-slate-200 block border-b border-slate-100 dark:border-slate-700/60 pb-1">
-          Date: {label}
+          Date: {row?.date || label}
         </span>
+        {typeof row?.executions === 'number' && (
+          <div className="flex items-center justify-between gap-4 text-slate-500 dark:text-slate-400">
+            <span>Pipeline Runs:</span>
+            <span className="font-semibold text-slate-800 dark:text-slate-200">{row.executions}</span>
+          </div>
+        )}
         {payload.map((entry: any) => (
           <div key={entry.name} className="flex items-center justify-between gap-4">
             <span className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
@@ -74,6 +81,8 @@ export const ExecutionTrendChart: React.FC<ExecutionTrendChartProps> = ({ data }
             name="Passed Tests"
             stroke="#10b981"
             strokeWidth={2}
+            dot={{ r: 3.5, fill: '#10b981', strokeWidth: 0 }}
+            activeDot={{ r: 5.5 }}
             fillOpacity={1}
             fill="url(#passedGradient)"
           />
@@ -83,6 +92,8 @@ export const ExecutionTrendChart: React.FC<ExecutionTrendChartProps> = ({ data }
             name="Failed Tests"
             stroke="#ef4444"
             strokeWidth={2}
+            dot={{ r: 3.5, fill: '#ef4444', strokeWidth: 0 }}
+            activeDot={{ r: 5.5 }}
             fillOpacity={1}
             fill="url(#failedGradient)"
           />
