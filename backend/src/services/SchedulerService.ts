@@ -93,6 +93,7 @@ class SchedulerService {
           webTags: schedule.webTags || undefined,
           emailRecipients: schedule.emailRecipients || undefined,
           status: 'QUEUED',
+          startTime: new Date(),
         },
       });
 

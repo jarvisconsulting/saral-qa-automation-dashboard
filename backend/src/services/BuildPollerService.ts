@@ -2,7 +2,7 @@ import prisma from '../db/client';
 import { JENKINS_URL } from '../config';
 import { jenkinsService } from './JenkinsService';
 import { webSocketService } from './WebSocketService';
-import { logParserService } from './LogParserService';
+import { logParserService, ParsedTestCase } from './LogParserService';
 
 type ActiveBuild = {
   executionId: string;
@@ -11,12 +11,58 @@ type ActiveBuild = {
   logOffset: number;
 };
 
+type CompletedMetrics = {
+  status: string;
+  totalTests: number;
+  passedTests: number;
+  failedTests: number;
+  skippedTests: number;
+  errorDetails: string | null;
+  testResults: ParsedTestCase[];
+};
+
+const normalizeJobKey = (name: string): string =>
+  name.toLowerCase().replace(/[-_\s/]+/g, '_').replace(/^_+|_+$/g, '');
+
+const stripScheduleTokens = (name: string): string =>
+  normalizeJobKey(name.replace(/\b(scheduled?|nightly|cron)\b/gi, ' '));
+
+const mapJenkinsResultToStatus = (result: string | null | undefined, fallback = 'UNKNOWN'): string => {
+  switch (result) {
+    case 'SUCCESS': return 'PASSED';
+    case 'FAILURE': return 'FAILED';
+    case 'ABORTED': return 'CANCELLED';
+    case 'UNSTABLE': return 'FAILED';
+    default: return fallback;
+  }
+};
+
 class BuildPollerService {
   private activeBuilds: Map<string, ActiveBuild> = new Map();
   private pollingInterval: NodeJS.Timeout | null = null;
   private readonly POLL_INTERVAL_MS = 6000; // 6 seconds for fast reactivity
   private isScanning = false;
   private pendingImports = new Set<string>();
+  private backfilledIds = new Set<string>();
+  private lastScanAt = 0;
+  private activeScanPromise: Promise<{ newBuilds: number; updatedBuilds: number; error?: string }> | null = null;
+
+  /**
+   * Ensure Jenkins builds are synced recently before serving dashboard/history data.
+   * Crucial for Cloud Run where background timers pause when the container is idle.
+   */
+  async ensureRecentSync(staleAfterMs = 20000, waitTimeoutMs = 4500): Promise<void> {
+    if (!jenkinsService.isConfigured) return;
+    if (Date.now() - this.lastScanAt < staleAfterMs && !this.activeScanPromise) {
+      return;
+    }
+
+    const scanPromise = this.activeScanPromise || this.scanExternalJenkinsBuilds();
+    await Promise.race([
+      scanPromise.catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, waitTimeoutMs)),
+    ]);
+  }
 
   startPolling(): void {
     if (this.pollingInterval) return;
@@ -81,16 +127,9 @@ class BuildPollerService {
     }
 
     // Map Jenkins result to our status
-    let status = 'RUNNING';
-    if (!buildInfo.building) {
-      switch (buildInfo.result) {
-        case 'SUCCESS': status = 'PASSED'; break;
-        case 'FAILURE': status = 'FAILED'; break;
-        case 'ABORTED': status = 'CANCELLED'; break;
-        case 'UNSTABLE': status = 'FAILED'; break;
-        default: status = 'UNKNOWN';
-      }
-    }
+    let status = buildInfo.building
+      ? 'RUNNING'
+      : mapJenkinsResultToStatus(buildInfo.result);
 
     const updates: any = { status, updatedAt: new Date() };
 
@@ -104,46 +143,31 @@ class BuildPollerService {
         updates.allureReportUrl = allureUrl;
       }
 
-      // Fetch full console text to parse test results and metrics
-      try {
-        const consoleText = await jenkinsService.getConsoleText(build.jenkinsJobName, build.jenkinsBuildNumber);
-        if (consoleText) {
-          const parsedMetrics = logParserService.parseLog(consoleText);
+      const metrics = await this.collectCompletedBuildMetrics(
+        build.jenkinsJobName,
+        build.jenkinsBuildNumber,
+        status
+      );
+      status = metrics.status;
+      updates.status = status;
+      updates.totalTests = metrics.totalTests;
+      updates.passedTests = metrics.passedTests;
+      updates.failedTests = metrics.failedTests;
+      updates.skippedTests = metrics.skippedTests;
+      if (metrics.errorDetails) {
+        updates.errorDetails = metrics.errorDetails;
+      }
 
-          // Reconcile status with real test execution outcome
-          if (parsedMetrics.failed > 0 || parsedMetrics.hasExecutionFailure) {
-            status = 'FAILED';
-          } else if (parsedMetrics.total > 0 && parsedMetrics.failed === 0 && (buildInfo.result === 'SUCCESS' || consoleText.includes('Finished: SUCCESS'))) {
-            status = 'PASSED';
-          }
-
-          updates.status = status;
-          updates.totalTests = parsedMetrics.total;
-          updates.passedTests = parsedMetrics.passed;
-          updates.failedTests = parsedMetrics.failed;
-          updates.skippedTests = parsedMetrics.skipped;
-
-          if (parsedMetrics.failed > 0 && parsedMetrics.testResults.length > 0) {
-            const firstFail = parsedMetrics.testResults.find(t => t.status === 'FAILED');
-            if (firstFail) {
-              updates.errorDetails = `${firstFail.name}: ${firstFail.error || 'Failed'}`;
-            }
-          }
-
-          if (parsedMetrics.testResults.length > 0) {
-            await prisma.testResult.deleteMany({ where: { executionId } });
-            await prisma.testResult.createMany({
-              data: parsedMetrics.testResults.map(tr => ({
-                executionId,
-                name: tr.name,
-                status: tr.status,
-                error: tr.error || null,
-              })),
-            });
-          }
-        }
-      } catch (parseErr) {
-        console.error(`[BuildPoller] Error extracting test metrics for ${executionId}:`, parseErr);
+      if (metrics.testResults.length > 0) {
+        await prisma.testResult.deleteMany({ where: { executionId } });
+        await prisma.testResult.createMany({
+          data: metrics.testResults.map((tr) => ({
+            executionId,
+            name: tr.name,
+            status: tr.status,
+            error: tr.error || null,
+          })),
+        });
       }
     }
 
@@ -162,66 +186,247 @@ class BuildPollerService {
   }
 
   /**
-   * Scan Jenkins for external builds (triggered directly from Jenkins UI, CLI, or timers).
-   * Automatically ingests active running builds into Live Executions and records completed builds.
+   * Collect parsed test metrics from Jenkins console logs and JUnit testReport API fallback.
    */
-  async scanExternalJenkinsBuilds(): Promise<void> {
-    if (!jenkinsService.isConfigured || this.isScanning) return;
-    this.isScanning = true;
+  private async collectCompletedBuildMetrics(
+    jobName: string,
+    buildNumber: number,
+    initialStatus: string
+  ): Promise<CompletedMetrics> {
+    let status = initialStatus;
+    let totalTests = 0;
+    let passedTests = 0;
+    let failedTests = 0;
+    let skippedTests = 0;
+    let errorDetails: string | null = null;
+    let testResults: ParsedTestCase[] = [];
 
     try {
-      const modules = await prisma.automationModule.findMany({
-        where: { jenkinsJobName: { not: null }, isActive: true },
-      });
-      if (modules.length === 0) return;
+      const consoleText = await jenkinsService.getConsoleText(jobName, buildNumber);
+      if (consoleText) {
+        const parsed = logParserService.parseLog(consoleText);
+        totalTests = parsed.total;
+        passedTests = parsed.passed;
+        failedTests = parsed.failed;
+        skippedTests = parsed.skipped;
+        testResults = parsed.testResults;
 
-      const moduleMap = new Map<string, typeof modules[0]>();
-      for (const m of modules) {
-        if (m.jenkinsJobName) {
-          moduleMap.set(m.jenkinsJobName.toLowerCase(), m);
+        if (parsed.failed > 0 || parsed.hasExecutionFailure) {
+          status = 'FAILED';
+        } else if (parsed.total > 0 && parsed.failed === 0 && (initialStatus === 'PASSED' || consoleText.includes('Finished: SUCCESS'))) {
+          status = 'PASSED';
         }
       }
 
-      // Fetch top 5 builds per job across Jenkins
-      const jobs = await jenkinsService.getAllRecentBuilds(5);
+      // Fallback to Jenkins JUnit/TestNG XML testReport API when console regex yields 0 tests
+      if (totalTests === 0) {
+        const report = await jenkinsService.getTestReport(jobName, buildNumber);
+        if (report && (typeof report.passCount === 'number' || typeof report.failCount === 'number')) {
+          passedTests = report.passCount || 0;
+          failedTests = report.failCount || 0;
+          skippedTests = report.skipCount || 0;
+          totalTests = passedTests + failedTests + skippedTests;
+
+          if (Array.isArray(report.suites)) {
+            for (const suite of report.suites) {
+              if (!Array.isArray(suite.cases)) continue;
+              for (const c of suite.cases) {
+                const caseStatus: 'PASSED' | 'FAILED' | 'SKIPPED' =
+                  c.status === 'FAILED' || c.status === 'REGRESSION'
+                    ? 'FAILED'
+                    : c.status === 'SKIPPED'
+                      ? 'SKIPPED'
+                      : 'PASSED';
+                testResults.push({
+                  name: c.name || c.className || 'Test Case',
+                  status: caseStatus,
+                  error: c.errorDetails ? String(c.errorDetails).slice(0, 300) : undefined,
+                });
+              }
+            }
+          }
+
+          if (failedTests > 0) status = 'FAILED';
+          else if (totalTests > 0 && status !== 'CANCELLED') status = 'PASSED';
+        }
+      }
+
+      if (failedTests > 0 && testResults.length > 0) {
+        const firstFail = testResults.find((t) => t.status === 'FAILED');
+        if (firstFail) {
+          errorDetails = `${firstFail.name}: ${firstFail.error || 'Failed'}`;
+        }
+      }
+
+      if (totalTests === 0 && status === 'FAILED') {
+        failedTests = 1;
+        totalTests = 1;
+      }
+    } catch (parseErr) {
+      console.error(`[BuildPoller] Error extracting test metrics for ${jobName}#${buildNumber}:`, parseErr);
+    }
+
+    return { status, totalTests, passedTests, failedTests, skippedTests, errorDetails, testResults };
+  }
+
+  /**
+   * Scan Jenkins for external builds (triggered directly from Jenkins UI, CLI, or timers).
+   * Automatically ingests active running builds into Live Executions and reconciles completed builds.
+   */
+  async scanExternalJenkinsBuilds(): Promise<{ newBuilds: number; updatedBuilds: number; error?: string }> {
+    if (!jenkinsService.isConfigured) {
+      return { newBuilds: 0, updatedBuilds: 0, error: 'Jenkins is not configured' };
+    }
+    if (this.activeScanPromise) {
+      return this.activeScanPromise;
+    }
+
+    this.activeScanPromise = this.performScan();
+    try {
+      return await this.activeScanPromise;
+    } finally {
+      this.activeScanPromise = null;
+    }
+  }
+
+  private async performScan(): Promise<{ newBuilds: number; updatedBuilds: number; error?: string }> {
+    if (this.isScanning) return { newBuilds: 0, updatedBuilds: 0 };
+    this.isScanning = true;
+    let newBuilds = 0;
+    let updatedBuilds = 0;
+
+    try {
+      const modules = await prisma.automationModule.findMany({
+        where: { isActive: true },
+      });
+      if (modules.length === 0) return { newBuilds: 0, updatedBuilds: 0 };
+
+      const exactMap = new Map<string, typeof modules[0]>();
+      const normalizedMap = new Map<string, typeof modules[0]>();
+      for (const m of modules) {
+        if (m.jenkinsJobName) {
+          exactMap.set(m.jenkinsJobName.toLowerCase(), m);
+          normalizedMap.set(normalizeJobKey(m.jenkinsJobName), m);
+        }
+        exactMap.set(m.name.toLowerCase(), m);
+        normalizedMap.set(normalizeJobKey(m.name), m);
+      }
+
+      // Fetch recent builds across Jenkins (including nested folder jobs)
+      const jobs = await jenkinsService.getAllRecentBuilds(20);
+
+      // Load existing Jenkins-linked executions in one batch query for fast matching
+      const existingExecs = await prisma.execution.findMany({
+        where: { jenkinsBuildNumber: { not: null } },
+        select: {
+          id: true,
+          moduleId: true,
+          jenkinsJobName: true,
+          jenkinsBuildNumber: true,
+          status: true,
+          totalTests: true,
+        },
+      });
+      const existingByJobBuild = new Map<string, typeof existingExecs[0]>();
+      for (const e of existingExecs) {
+        if (e.jenkinsJobName && e.jenkinsBuildNumber != null) {
+          existingByJobBuild.set(`${e.jenkinsJobName.toLowerCase()}#${e.jenkinsBuildNumber}`, e);
+          existingByJobBuild.set(`${normalizeJobKey(e.jenkinsJobName)}#${e.jenkinsBuildNumber}`, e);
+        }
+      }
 
       for (const job of jobs) {
-        const mod = moduleMap.get(job.name.toLowerCase());
+        const jobIdentifier = job.fullName || job.name;
+        const mod =
+          exactMap.get(jobIdentifier.toLowerCase()) ||
+          exactMap.get(job.name.toLowerCase()) ||
+          normalizedMap.get(normalizeJobKey(jobIdentifier)) ||
+          normalizedMap.get(normalizeJobKey(job.name)) ||
+          normalizedMap.get(stripScheduleTokens(jobIdentifier)) ||
+          normalizedMap.get(stripScheduleTokens(job.name));
+
         if (!mod || !job.builds || job.builds.length === 0) continue;
 
         // Process builds from oldest to newest so history stays chronological
         const sortedBuilds = [...job.builds].sort((a, b) => a.number - b.number);
 
         for (const build of sortedBuilds) {
-          const importKey = `${job.name}#${build.number}`;
+          const importKey = `${jobIdentifier}#${build.number}`;
           if (this.pendingImports.has(importKey)) continue;
 
-          // Check if execution already exists in DB
-          const existing = await prisma.execution.findFirst({
-            where: {
-              jenkinsJobName: mod.jenkinsJobName,
-              jenkinsBuildNumber: build.number,
-            },
-          });
+          const existing =
+            existingByJobBuild.get(`${jobIdentifier.toLowerCase()}#${build.number}`) ||
+            existingByJobBuild.get(`${normalizeJobKey(jobIdentifier)}#${build.number}`);
 
           if (!existing) {
-            // New unrecorded build discovered from Jenkins!
             this.pendingImports.add(importKey);
             try {
-              await this.importExternalBuild(mod, build);
+              const created = await this.importExternalBuild(mod, jobIdentifier, build);
+              if (created) newBuilds++;
             } finally {
               this.pendingImports.delete(importKey);
             }
           } else if (existing.status === 'RUNNING' || existing.status === 'QUEUED' || existing.status === 'PENDING') {
-            // If already recorded as running, ensure it's actively tracked in memory
-            if (build.building && !this.activeBuilds.has(existing.id)) {
-              this.trackBuild(existing.id, mod.jenkinsJobName!, build.number);
+            if (build.building) {
+              if (!this.activeBuilds.has(existing.id)) {
+                this.trackBuild(existing.id, jobIdentifier, build.number);
+              }
+            } else {
+              // Build finished on Jenkins while Cloud Run was idle — finalize it immediately!
+              await this.pollBuild(existing.id, {
+                executionId: existing.id,
+                jenkinsJobName: jobIdentifier,
+                jenkinsBuildNumber: build.number,
+                logOffset: 0,
+              });
+              updatedBuilds++;
+            }
+          } else if (
+            existing.totalTests === 0 &&
+            !build.building &&
+            !this.backfilledIds.has(existing.id) &&
+            ['PASSED', 'FAILED', 'UNKNOWN'].includes(existing.status)
+          ) {
+            this.backfilledIds.add(existing.id);
+            const metrics = await this.collectCompletedBuildMetrics(
+              jobIdentifier,
+              build.number,
+              mapJenkinsResultToStatus(build.result, existing.status)
+            );
+            if (metrics.totalTests > 0 || metrics.status !== existing.status) {
+              await prisma.execution.update({
+                where: { id: existing.id },
+                data: {
+                  status: metrics.status,
+                  totalTests: metrics.totalTests,
+                  passedTests: metrics.passedTests,
+                  failedTests: metrics.failedTests,
+                  skippedTests: metrics.skippedTests,
+                  ...(metrics.errorDetails ? { errorDetails: metrics.errorDetails } : {}),
+                },
+              });
+              if (metrics.testResults.length > 0) {
+                await prisma.testResult.deleteMany({ where: { executionId: existing.id } });
+                await prisma.testResult.createMany({
+                  data: metrics.testResults.map((tr) => ({
+                    executionId: existing.id,
+                    name: tr.name,
+                    status: tr.status,
+                    error: tr.error || null,
+                  })),
+                });
+              }
+              updatedBuilds++;
             }
           }
         }
       }
-    } catch (err) {
-      console.error('[BuildPoller] Error scanning external Jenkins builds:', err);
+
+      this.lastScanAt = Date.now();
+      return { newBuilds, updatedBuilds };
+    } catch (err: any) {
+      console.error('[BuildPoller] Error scanning external Jenkins builds:', err?.message || err);
+      return { newBuilds, updatedBuilds, error: err?.message || 'Failed to scan Jenkins builds' };
     } finally {
       this.isScanning = false;
     }
@@ -232,12 +437,13 @@ class BuildPollerService {
    */
   private async importExternalBuild(
     mod: { id: string; name: string; displayName: string; jenkinsJobName: string | null; platform: string; framework: string },
+    jenkinsJobName: string,
     build: { number: number; url: string; building: boolean; timestamp: number; duration: number; result: string | null }
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
-      console.log(`[BuildPoller] Discovered external Jenkins build: ${mod.jenkinsJobName}#${build.number} (building=${build.building})`);
+      console.log(`[BuildPoller] Discovered external Jenkins build: ${jenkinsJobName}#${build.number} (building=${build.building})`);
 
-      const buildInfo = await jenkinsService.getBuildInfo(mod.jenkinsJobName!, build.number);
+      const buildInfo = await jenkinsService.getBuildInfo(jenkinsJobName, build.number);
 
       // Extract parameters
       const paramAction = buildInfo.actions?.find((a: any) => a.parameters);
@@ -255,24 +461,23 @@ class BuildPollerService {
 
       let triggerType = 'MANUAL';
       const causeDesc = (firstCause?.shortDescription || '').toLowerCase();
-      if (causeDesc.includes('timer') || causeDesc.includes('schedule') || causeDesc.includes('periodic')) {
+      if (/\bscheduled?\b/i.test(jenkinsJobName) || causeDesc.includes('timer') || causeDesc.includes('schedule') || causeDesc.includes('periodic')) {
         triggerType = 'SCHEDULED';
       } else if (causeDesc.includes('push') || causeDesc.includes('github') || causeDesc.includes('webhook')) {
         triggerType = 'WEBHOOK';
       }
 
       const startTime = new Date(buildInfo.timestamp || build.timestamp);
+      const jenkinsBuildUrl = jenkinsService.getBuildUrl(jenkinsJobName, build.number) || buildInfo.url || build.url;
 
       // Case 1: Build is currently RUNNING on Jenkins
       if (build.building) {
         const execution = await prisma.execution.create({
           data: {
             moduleId: mod.id,
-            jenkinsJobName: mod.jenkinsJobName,
+            jenkinsJobName,
             jenkinsBuildNumber: build.number,
-            jenkinsBuildUrl: JENKINS_URL
-              ? `${JENKINS_URL.replace(/\/+$/, '')}/job/${encodeURIComponent(mod.jenkinsJobName!)}/${build.number}/`
-              : (buildInfo.url || build.url),
+            jenkinsBuildUrl,
             testCommand,
             triggerType,
             platform: mod.platform,
@@ -281,6 +486,7 @@ class BuildPollerService {
             branch: 'main',
             status: 'RUNNING',
             startTime,
+            createdAt: startTime,
             triggeredBy,
             webTags,
             androidDeviceType,
@@ -292,98 +498,53 @@ class BuildPollerService {
           },
         });
 
-        // Broadcast to all dashboard clients immediately
         webSocketService.emitExecutionCreated(execution as any);
-
-        // Put into poller tracking map so live console logs stream and final status is recorded
-        this.trackBuild(execution.id, mod.jenkinsJobName!, build.number);
-        console.log(`[BuildPoller] Successfully ingested RUNNING external build ${mod.jenkinsJobName}#${build.number} -> Execution ${execution.id}`);
-        return;
+        this.trackBuild(execution.id, jenkinsJobName, build.number);
+        console.log(`[BuildPoller] Successfully ingested RUNNING external build ${jenkinsJobName}#${build.number} -> Execution ${execution.id}`);
+        return true;
       }
 
       // Case 2: Build has already completed on Jenkins
-      let status = 'PASSED';
-      if (buildInfo.result === 'FAILURE' || buildInfo.result === 'UNSTABLE') {
-        status = 'FAILED';
-      } else if (buildInfo.result === 'ABORTED') {
-        status = 'CANCELLED';
-      }
-
+      const initialStatus = mapJenkinsResultToStatus(buildInfo.result || build.result, 'PASSED');
       const durationMs = buildInfo.duration || build.duration || 0;
       const endTime = new Date(startTime.getTime() + durationMs);
       const durationSec = Math.round(durationMs / 1000);
 
-      // Allure report
-      const allureReportUrl = await jenkinsService.getAllureReport(mod.jenkinsJobName!, build.number);
-
-      // Fetch console log to extract real test case metrics
-      let totalTests = 0;
-      let passedTests = 0;
-      let failedTests = 0;
-      let skippedTests = 0;
-      let errorDetails: string | null = null;
-      let testResultsToCreate: Array<{ name: string; status: string; error?: string | null }> = [];
-
-      try {
-        const consoleText = await jenkinsService.getConsoleText(mod.jenkinsJobName!, build.number);
-        if (consoleText) {
-          const parsed = logParserService.parseLog(consoleText);
-          totalTests = parsed.total;
-          passedTests = parsed.passed;
-          failedTests = parsed.failed;
-          skippedTests = parsed.skipped;
-
-          // Reconcile status with real execution outcome
-          if (parsed.failed > 0 || parsed.hasExecutionFailure) {
-            status = 'FAILED';
-          } else if (parsed.total > 0 && parsed.failed === 0 && (buildInfo.result === 'SUCCESS' || consoleText.includes('Finished: SUCCESS'))) {
-            status = 'PASSED';
-          }
-
-          if (parsed.failed > 0 && parsed.testResults.length > 0) {
-            const firstFail = parsed.testResults.find(t => t.status === 'FAILED');
-            if (firstFail) {
-              errorDetails = `${firstFail.name}: ${firstFail.error || 'Failed'}`;
-            }
-          }
-
-          testResultsToCreate = parsed.testResults;
-        }
-      } catch (parseErr) {
-        console.error(`[BuildPoller] Error parsing console log for external build ${mod.jenkinsJobName}#${build.number}:`, parseErr);
-      }
+      const [allureReportUrl, metrics] = await Promise.all([
+        jenkinsService.getAllureReport(jenkinsJobName, build.number),
+        this.collectCompletedBuildMetrics(jenkinsJobName, build.number, initialStatus),
+      ]);
 
       const execution = await prisma.execution.create({
         data: {
           moduleId: mod.id,
-          jenkinsJobName: mod.jenkinsJobName,
+          jenkinsJobName,
           jenkinsBuildNumber: build.number,
-          jenkinsBuildUrl: JENKINS_URL
-            ? `${JENKINS_URL.replace(/\/+$/, '')}/job/${encodeURIComponent(mod.jenkinsJobName!)}/${build.number}/`
-            : (buildInfo.url || build.url),
+          jenkinsBuildUrl,
           testCommand,
           triggerType,
           platform: mod.platform,
           framework: mod.framework,
           environment: 'staging',
           branch: 'main',
-          status,
+          status: metrics.status,
           startTime,
           endTime,
+          createdAt: startTime,
           duration: durationSec,
-          totalTests,
-          passedTests,
-          failedTests,
-          skippedTests,
-          errorDetails,
+          totalTests: metrics.totalTests,
+          passedTests: metrics.passedTests,
+          failedTests: metrics.failedTests,
+          skippedTests: metrics.skippedTests,
+          errorDetails: metrics.errorDetails,
           allureReportUrl,
           triggeredBy,
           webTags,
           androidDeviceType,
           emulatorName,
           emailRecipients,
-          testResults: testResultsToCreate.length > 0 ? {
-            create: testResultsToCreate.map(tr => ({
+          testResults: metrics.testResults.length > 0 ? {
+            create: metrics.testResults.map((tr) => ({
               name: tr.name,
               status: tr.status,
               error: tr.error || null,
@@ -395,17 +556,18 @@ class BuildPollerService {
         },
       });
 
-      // Broadcast creation and completion
       webSocketService.emitExecutionCreated(execution as any);
       webSocketService.emitExecutionCompleted(execution.id, {
-        status,
+        status: metrics.status,
         jenkinsBuildNumber: build.number,
         duration: durationSec,
       });
 
-      console.log(`[BuildPoller] Successfully ingested completed external build ${mod.jenkinsJobName}#${build.number} -> Execution ${execution.id} (${status}, ${totalTests} tests)`);
+      console.log(`[BuildPoller] Successfully ingested completed external build ${jenkinsJobName}#${build.number} -> Execution ${execution.id} (${metrics.status}, ${metrics.totalTests} tests)`);
+      return true;
     } catch (importErr) {
-      console.error(`[BuildPoller] Failed to import external build ${mod.jenkinsJobName}#${build.number}:`, importErr);
+      console.error(`[BuildPoller] Failed to import external build ${jenkinsJobName}#${build.number}:`, importErr);
+      return false;
     }
   }
 
@@ -441,45 +603,37 @@ class BuildPollerService {
           jenkinsJobName: { not: null },
           status: { in: ['PASSED', 'FAILED', 'UNKNOWN'] },
         },
+        take: 25,
+        orderBy: { createdAt: 'desc' },
       });
 
       for (const exec of targetExecutions) {
-        if (!exec.jenkinsJobName || !exec.jenkinsBuildNumber) continue;
-        const consoleText = await jenkinsService.getConsoleText(exec.jenkinsJobName, exec.jenkinsBuildNumber);
-        if (!consoleText) continue;
+        if (!exec.jenkinsJobName || !exec.jenkinsBuildNumber || this.backfilledIds.has(exec.id)) continue;
+        this.backfilledIds.add(exec.id);
 
-        const parsedMetrics = logParserService.parseLog(consoleText);
-        let newStatus = exec.status;
-        if (parsedMetrics.failed > 0 || parsedMetrics.hasExecutionFailure) {
-          newStatus = 'FAILED';
-        } else if (parsedMetrics.total > 0 && parsedMetrics.failed === 0) {
-          newStatus = 'PASSED';
-        }
-
-        const updates: any = {
-          status: newStatus,
-          totalTests: parsedMetrics.total,
-          passedTests: parsedMetrics.passed,
-          failedTests: parsedMetrics.failed,
-          skippedTests: parsedMetrics.skipped,
-        };
-
-        if (parsedMetrics.failed > 0 && parsedMetrics.testResults.length > 0) {
-          const firstFail = parsedMetrics.testResults.find(t => t.status === 'FAILED');
-          if (firstFail) {
-            updates.errorDetails = `${firstFail.name}: ${firstFail.error || 'Failed'}`;
-          }
-        }
+        const metrics = await this.collectCompletedBuildMetrics(
+          exec.jenkinsJobName,
+          exec.jenkinsBuildNumber,
+          exec.status
+        );
+        if (metrics.totalTests === 0 && metrics.status === exec.status) continue;
 
         await prisma.execution.update({
           where: { id: exec.id },
-          data: updates,
+          data: {
+            status: metrics.status,
+            totalTests: metrics.totalTests,
+            passedTests: metrics.passedTests,
+            failedTests: metrics.failedTests,
+            skippedTests: metrics.skippedTests,
+            ...(metrics.errorDetails ? { errorDetails: metrics.errorDetails } : {}),
+          },
         });
 
-        if (parsedMetrics.testResults.length > 0) {
+        if (metrics.testResults.length > 0) {
           await prisma.testResult.deleteMany({ where: { executionId: exec.id } });
           await prisma.testResult.createMany({
-            data: parsedMetrics.testResults.map(tr => ({
+            data: metrics.testResults.map((tr) => ({
               executionId: exec.id,
               name: tr.name,
               status: tr.status,
@@ -487,7 +641,7 @@ class BuildPollerService {
             })),
           });
         }
-        console.log(`[BuildPoller] Backfilled test metrics for execution ${exec.id} (${exec.jenkinsJobName}#${exec.jenkinsBuildNumber}): ${parsedMetrics.total} total (${parsedMetrics.passed}P, ${parsedMetrics.failed}F)`);
+        console.log(`[BuildPoller] Backfilled test metrics for execution ${exec.id} (${exec.jenkinsJobName}#${exec.jenkinsBuildNumber}): ${metrics.totalTests} total (${metrics.passedTests}P, ${metrics.failedTests}F)`);
       }
     } catch (err) {
       console.error('[BuildPoller] Error backfilling test metrics:', err);

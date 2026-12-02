@@ -11,6 +11,7 @@ const clean = (val: string | undefined): string => (val || '').trim().replace(/^
 
 export const NODE_ENV = clean(process.env.NODE_ENV) || 'development';
 export const IS_PRODUCTION = NODE_ENV === 'production';
+export const APP_TIMEZONE = clean(process.env.APP_TIMEZONE) || 'Asia/Kolkata';
 
 // Server & Network
 export const PORT = Number(process.env.PORT) || 8080;

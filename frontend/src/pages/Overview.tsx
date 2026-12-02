@@ -8,8 +8,9 @@ import {
   ArrowUpRight,
   AlertTriangle,
   Info,
+  RotateCw,
 } from 'lucide-react';
-import { useDashboardStats, useDashboardTrends } from '../api/hooks';
+import { useDashboardStats, useDashboardTrends, useSyncJenkins } from '../api/hooks';
 import { MetricCard } from '../components/ui/MetricCard';
 import { PassRateGauge } from '../components/charts/PassRateGauge';
 import { ExecutionTrendChart } from '../components/charts/ExecutionTrendChart';
@@ -19,15 +20,35 @@ import { TriggerModal } from '../components/executions/TriggerModal';
 import { useNavigate } from 'react-router-dom';
 
 export const Overview: React.FC = () => {
-  const { data: stats } = useDashboardStats();
-  const { data: trends = [] } = useDashboardTrends(30);
+  const { data: stats, refetch: refetchStats } = useDashboardStats();
+  const { data: trends = [], refetch: refetchTrends } = useDashboardTrends(30);
+  const syncJenkinsMutation = useSyncJenkins();
+  const [syncMessage, setSyncMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isTriggerModalOpen, setIsTriggerModalOpen] = useState(false);
   const navigate = useNavigate();
+
+  const handleSyncJenkins = async () => {
+    setSyncMessage(null);
+    try {
+      const res = await syncJenkinsMutation.mutateAsync();
+      await Promise.all([refetchStats(), refetchTrends()]);
+      setSyncMessage({
+        type: 'success',
+        text: res?.message || 'Synced latest builds from Jenkins.',
+      });
+    } catch (err: any) {
+      const errText = err?.response?.data?.error || err?.message || 'Unable to reach Jenkins server';
+      setSyncMessage({
+        type: 'error',
+        text: `Jenkins sync failed: ${errText}`,
+      });
+    }
+  };
 
   return (
     <div className="space-y-6">
       {/* Informational banner: Mandatory Environment Constraint */}
-      <div className="p-3.5 rounded-xl bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200/80 dark:border-blue-900/60 flex items-center justify-between">
+      <div className="p-3.5 rounded-xl bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200/80 dark:border-blue-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 text-xs text-blue-800 dark:text-blue-300">
           <Info className="w-4 h-4 text-blue-500 shrink-0" />
           <span>
@@ -36,14 +57,43 @@ export const Overview: React.FC = () => {
             <code>https://zila-staging.ccdms.in</code>.
           </span>
         </div>
-        <button
-          onClick={() => setIsTriggerModalOpen(true)}
-          className="btn-primary text-xs py-1.5 px-3 flex items-center gap-1.5 shrink-0 ml-4"
-        >
-          <Play className="w-3 h-3 fill-white" />
-          <span>Run Automation</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={handleSyncJenkins}
+            disabled={syncJenkinsMutation.isPending}
+            className="btn-secondary text-xs py-1.5 px-3 flex items-center gap-1.5"
+            title="Fetch latest runs and scheduled builds from Jenkins"
+          >
+            <RotateCw className={`w-3.5 h-3.5 ${syncJenkinsMutation.isPending ? 'animate-spin text-blue-500' : ''}`} />
+            <span>{syncJenkinsMutation.isPending ? 'Syncing...' : 'Sync Jenkins'}</span>
+          </button>
+          <button
+            onClick={() => setIsTriggerModalOpen(true)}
+            className="btn-primary text-xs py-1.5 px-3 flex items-center gap-1.5"
+          >
+            <Play className="w-3 h-3 fill-white" />
+            <span>Run Automation</span>
+          </button>
+        </div>
       </div>
+
+      {syncMessage && (
+        <div
+          className={`px-3.5 py-2.5 rounded-lg text-xs border flex items-center justify-between ${
+            syncMessage.type === 'success'
+              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
+              : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+          }`}
+        >
+          <span>{syncMessage.text}</span>
+          <button
+            onClick={() => setSyncMessage(null)}
+            className="text-[11px] font-semibold opacity-70 hover:opacity-100 ml-4"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Top Metric Cards Grid */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
