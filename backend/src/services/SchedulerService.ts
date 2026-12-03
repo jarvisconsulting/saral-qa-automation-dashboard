@@ -78,10 +78,15 @@ class SchedulerService {
       if (schedule.emulatorName) jenkinsParams.EMULATOR_NAME = schedule.emulatorName;
       if (schedule.emailRecipients) jenkinsParams.EMAIL = schedule.emailRecipients;
 
+      const rawJobName = schedule.module.jenkinsJobName || schedule.module.name;
+      const effectiveJobName = jenkinsService.isConfigured
+        ? await jenkinsService.resolveJobName(rawJobName)
+        : rawJobName;
+
       const execution = await prisma.execution.create({
         data: {
           moduleId: schedule.moduleId,
-          jenkinsJobName: schedule.module.jenkinsJobName || undefined,
+          jenkinsJobName: effectiveJobName || undefined,
           testCommand: schedule.testCommand || undefined,
           triggerType: 'SCHEDULED',
           platform: schedule.module.platform,
@@ -99,8 +104,8 @@ class SchedulerService {
 
       webSocketService.emitExecutionCreated(execution as any);
 
-      if (jenkinsService.isConfigured && schedule.module.jenkinsJobName) {
-        const queueItemId = await jenkinsService.triggerBuild(schedule.module.jenkinsJobName, jenkinsParams);
+      if (jenkinsService.isConfigured && effectiveJobName) {
+        const queueItemId = await jenkinsService.triggerBuild(effectiveJobName, jenkinsParams);
         await prisma.execution.update({
           where: { id: execution.id },
           data: { queueItemId, status: 'QUEUED' },
@@ -108,7 +113,7 @@ class SchedulerService {
 
         const buildNumber = await jenkinsService.waitForBuildStart(queueItemId);
         if (buildNumber) {
-          const buildUrl = `${JENKINS_URL}/job/${schedule.module.jenkinsJobName}/${buildNumber}/`;
+          const buildUrl = jenkinsService.getBuildUrl(effectiveJobName, buildNumber) || `${JENKINS_URL}/job/${encodeURIComponent(effectiveJobName)}/${buildNumber}/`;
           await prisma.execution.update({
             where: { id: execution.id },
             data: {
@@ -118,7 +123,7 @@ class SchedulerService {
               startTime: new Date(),
             },
           });
-          buildPollerService.trackBuild(execution.id, schedule.module.jenkinsJobName, buildNumber);
+          buildPollerService.trackBuild(execution.id, effectiveJobName, buildNumber);
         }
       }
 

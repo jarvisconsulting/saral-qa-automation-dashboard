@@ -63,11 +63,16 @@ router.post('/', authenticate, requireAdmin, async (req: AuthRequest, res: Respo
     const module = await prisma.automationModule.findUnique({ where: { id: data.moduleId } });
     if (!module) { res.status(404).json({ error: 'Module not found' }); return; }
 
+    const rawJobName = module.jenkinsJobName || module.name;
+    const resolvedJobName = jenkinsService.isConfigured
+      ? await jenkinsService.resolveJobName(rawJobName)
+      : rawJobName;
+
     // Create execution record
     const execution = await prisma.execution.create({
       data: {
         moduleId: module.id,
-        jenkinsJobName: module.jenkinsJobName || undefined,
+        jenkinsJobName: resolvedJobName,
         testCommand: data.testCommand,
         triggerType: data.triggerType,
         platform: module.platform,
@@ -86,10 +91,13 @@ router.post('/', authenticate, requireAdmin, async (req: AuthRequest, res: Respo
     webSocketService.emitExecutionCreated(execution as any);
 
     // Trigger Jenkins if configured
-    if (jenkinsService.isConfigured && module.jenkinsJobName) {
+    if (jenkinsService.isConfigured && resolvedJobName) {
       const jenkinsParams: Record<string, string> = {};
+      const isCucumberJob =
+        module.framework === 'SELENIUM' ||
+        resolvedJobName.toLowerCase().replace(/[-_\s]+/g, '_') === 'saral_web_automation';
 
-      if (module.jenkinsJobName === 'Saral_Web_Automation') {
+      if (isCucumberJob) {
         const rawTag = (data.webTags || data.testCommand || 'Regression').replace(/^@+/, '').trim();
         let matchedTag = rawTag;
         if (module.tags) {
@@ -110,7 +118,7 @@ router.post('/', authenticate, requireAdmin, async (req: AuthRequest, res: Respo
       if (data.emailRecipients) jenkinsParams.EMAIL = data.emailRecipients;
 
       try {
-        const queueItemId = await jenkinsService.triggerBuild(module.jenkinsJobName, jenkinsParams);
+        const queueItemId = await jenkinsService.triggerBuild(resolvedJobName, jenkinsParams);
         await prisma.execution.update({
           where: { id: execution.id },
           data: { queueItemId, status: 'QUEUED' },
@@ -120,20 +128,21 @@ router.post('/', authenticate, requireAdmin, async (req: AuthRequest, res: Respo
         (async () => {
           const buildNumber = await jenkinsService.waitForBuildStart(queueItemId, 180000);
           if (buildNumber) {
-            const buildUrl = JENKINS_URL ? `${JENKINS_URL}/job/${encodeURIComponent(module.jenkinsJobName!)}/${buildNumber}/` : '';
+            const buildUrl = jenkinsService.getBuildUrl(resolvedJobName, buildNumber);
             await prisma.execution.update({
               where: { id: execution.id },
               data: { jenkinsBuildNumber: buildNumber, jenkinsBuildUrl: buildUrl, status: 'RUNNING' },
             });
             webSocketService.emitExecutionUpdated(execution.id, { jenkinsBuildNumber: buildNumber, jenkinsBuildUrl: buildUrl, status: 'RUNNING' });
-            buildPollerService.trackBuild(execution.id, module.jenkinsJobName!, buildNumber);
+            buildPollerService.trackBuild(execution.id, resolvedJobName, buildNumber);
           }
         })().catch(console.error);
 
         res.status(201).json({ execution: { ...execution, queueItemId } });
       } catch (err: any) {
-        await prisma.execution.update({ where: { id: execution.id }, data: { status: 'FAILED', errorDetails: err.message } });
-        res.status(500).json({ error: 'Failed to trigger Jenkins build', details: err.message });
+        const errMsg = err?.response?.data?.message || err?.message || 'Failed to trigger Jenkins build';
+        await prisma.execution.update({ where: { id: execution.id }, data: { status: 'FAILED', errorDetails: errMsg } });
+        res.status(500).json({ error: 'Failed to trigger Jenkins build', details: errMsg });
       }
     } else {
       res.status(201).json({ execution, warning: 'Jenkins not configured. Build not triggered.' });

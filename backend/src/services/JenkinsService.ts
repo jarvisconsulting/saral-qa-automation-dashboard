@@ -42,8 +42,14 @@ export interface JenkinsJobInfo {
   property: any[];
 }
 
+const normalizeJobKey = (name: string): string =>
+  name.toLowerCase().replace(/[-_\s/]+/g, '_').replace(/^_+|_+$/g, '');
+
 class JenkinsService {
   private client: AxiosInstance;
+  private cachedJobNames: string[] = [];
+  private jobsCacheAt = 0;
+  private readonly JOBS_CACHE_TTL_MS = 60_000;
 
   constructor() {
     this.client = axios.create({
@@ -66,6 +72,53 @@ class JenkinsService {
       .filter(Boolean)
       .map((seg) => `/job/${encodeURIComponent(seg)}`)
       .join('');
+  }
+
+  /**
+   * Resolve a module/DB job identifier (e.g. "event_module_automation" or "saral-web-automation")
+   * to the actual job name configured on Jenkins (e.g. "Event Module Automation").
+   */
+  async resolveJobName(jobName: string): Promise<string> {
+    if (!jobName || !this.isConfigured) return jobName;
+
+    const matchFromCache = (names: string[]): string | undefined => {
+      const exact = names.find((n) => n === jobName);
+      if (exact) return exact;
+      const lower = jobName.toLowerCase();
+      const ci = names.find((n) => n.toLowerCase() === lower);
+      if (ci) return ci;
+      const norm = normalizeJobKey(jobName);
+      return names.find((n) => normalizeJobKey(n) === norm);
+    };
+
+    if (Date.now() - this.jobsCacheAt < this.JOBS_CACHE_TTL_MS && this.cachedJobNames.length > 0) {
+      const hit = matchFromCache(this.cachedJobNames);
+      if (hit) return hit;
+    }
+
+    try {
+      const jobs = await this.listJobs();
+      this.cachedJobNames = jobs.map((j) => j.name);
+      this.jobsCacheAt = Date.now();
+      const hit = matchFromCache(this.cachedJobNames);
+      if (hit) return hit;
+    } catch (err: any) {
+      console.warn(`[Jenkins] Could not refresh job list while resolving '${jobName}':`, err?.message || err);
+    }
+
+    return jobName;
+  }
+
+  private async getCrumbHeaders(): Promise<Record<string, string>> {
+    try {
+      const res = await this.client.get('/crumbIssuer/api/json', { timeout: 5000 });
+      if (res.data?.crumbRequestField && res.data?.crumb) {
+        return { [res.data.crumbRequestField]: res.data.crumb };
+      }
+    } catch {
+      // Crumb issuer may be disabled or not required when using API tokens
+    }
+    return {};
   }
 
   get isConfigured(): boolean {
@@ -135,7 +188,8 @@ class JenkinsService {
   }
 
   async getJobInfo(jobName: string = JENKINS_JOB_NAME): Promise<JenkinsJobInfo> {
-    const response = await this.client.get(`${this.buildJobPath(jobName)}/api/json`, {
+    const resolved = await this.resolveJobName(jobName);
+    const response = await this.client.get(`${this.buildJobPath(resolved)}/api/json`, {
       params: {
         tree: 'name,url,description,buildable,color,lastBuild[number,url],lastSuccessfulBuild[number,url],lastFailedBuild[number,url],builds[number,url]{0,20},property[parameterDefinitions[name,type,choices,defaultParameterValue]]',
       },
@@ -164,7 +218,8 @@ class JenkinsService {
   }
 
   async getBuildInfo(jobName: string, buildNumber: number): Promise<JenkinsBuildInfo> {
-    const response = await this.client.get(`${this.buildJobPath(jobName)}/${buildNumber}/api/json`, {
+    const resolved = await this.resolveJobName(jobName);
+    const response = await this.client.get(`${this.buildJobPath(resolved)}/${buildNumber}/api/json`, {
       params: {
         tree: 'number,url,result,building,duration,timestamp,displayName,description,actions[parameters[name,value],causes[shortDescription,userId,userName]]',
       },
@@ -228,7 +283,8 @@ class JenkinsService {
   }
 
   async getBuildHistory(jobName: string = JENKINS_JOB_NAME, count: number = 20): Promise<JenkinsBuildInfo[]> {
-    const response = await this.client.get(`${this.buildJobPath(jobName)}/api/json`, {
+    const resolved = await this.resolveJobName(jobName);
+    const response = await this.client.get(`${this.buildJobPath(resolved)}/api/json`, {
       params: {
         tree: `builds[number,url,result,building,duration,timestamp,displayName,description]{0,${count}}`,
       },
@@ -237,22 +293,45 @@ class JenkinsService {
   }
 
   async triggerBuild(jobName: string = JENKINS_JOB_NAME, parameters: Record<string, string>): Promise<number> {
-    const response = await this.client.post(
-      `${this.buildJobPath(jobName)}/buildWithParameters`,
+    const resolved = await this.resolveJobName(jobName);
+    const jobPath = this.buildJobPath(resolved);
+    const crumbHeaders = await this.getCrumbHeaders();
+    const hasParams = Object.keys(parameters).length > 0;
+
+    let response = await this.client.post(
+      `${jobPath}/${hasParams ? 'buildWithParameters' : 'build'}`,
       null,
       {
-        params: parameters,
+        params: hasParams ? parameters : undefined,
+        headers: crumbHeaders,
         maxRedirects: 0,
-        validateStatus: (s) => s === 201 || s === 302,
+        validateStatus: (s) => s === 201 || s === 302 || s === 400 || s === 405,
       }
     );
+
+    // If job does not accept parameters, retry against /build
+    if (hasParams && (response.status === 400 || response.status === 405)) {
+      response = await this.client.post(
+        `${jobPath}/build`,
+        null,
+        {
+          headers: crumbHeaders,
+          maxRedirects: 0,
+          validateStatus: (s) => s === 201 || s === 302,
+        }
+      );
+    }
+
+    if (response.status !== 201 && response.status !== 302) {
+      throw new Error(`Jenkins trigger returned unexpected HTTP ${response.status} for job '${resolved}'`);
+    }
 
     const locationHeader = response.headers['location'] as string;
     if (locationHeader) {
       const match = locationHeader.match(/queue\/item\/(\d+)/);
       if (match) return parseInt(match[1]);
     }
-    throw new Error('Could not determine queue item ID from Jenkins response');
+    throw new Error(`Could not determine queue item ID from Jenkins response for job '${resolved}'`);
   }
 
   async getQueueItem(queueItemId: number): Promise<JenkinsQueueItem> {
@@ -278,8 +357,9 @@ class JenkinsService {
 
   async getConsoleLog(jobName: string, buildNumber: number, start: number = 0): Promise<{ text: string; more: boolean; nextStart: number }> {
     try {
+      const resolved = await this.resolveJobName(jobName);
       const response = await this.client.get(
-        `${this.buildJobPath(jobName)}/${buildNumber}/logText/progressiveText`,
+        `${this.buildJobPath(resolved)}/${buildNumber}/logText/progressiveText`,
         {
           params: { start },
           responseType: 'text',
@@ -295,13 +375,16 @@ class JenkinsService {
   }
 
   async abortBuild(jobName: string, buildNumber: number): Promise<void> {
-    await this.client.post(`${this.buildJobPath(jobName)}/${buildNumber}/stop`);
+    const resolved = await this.resolveJobName(jobName);
+    const crumbHeaders = await this.getCrumbHeaders();
+    await this.client.post(`${this.buildJobPath(resolved)}/${buildNumber}/stop`, null, { headers: crumbHeaders });
   }
 
   async getConsoleText(jobName: string, buildNumber: number): Promise<string> {
     try {
+      const resolved = await this.resolveJobName(jobName);
       const response = await this.client.get(
-        `${this.buildJobPath(jobName)}/${buildNumber}/consoleText`,
+        `${this.buildJobPath(resolved)}/${buildNumber}/consoleText`,
         { timeout: 15000, responseType: 'text' }
       );
       return typeof response.data === 'string' ? response.data : '';
@@ -312,8 +395,9 @@ class JenkinsService {
 
   async getTestReport(jobName: string, buildNumber: number): Promise<any> {
     try {
+      const resolved = await this.resolveJobName(jobName);
       const response = await this.client.get(
-        `${this.buildJobPath(jobName)}/${buildNumber}/testReport/api/json`,
+        `${this.buildJobPath(resolved)}/${buildNumber}/testReport/api/json`,
         { timeout: 8000 }
       );
       return response.data;
@@ -324,12 +408,13 @@ class JenkinsService {
 
   async getAllureReport(jobName: string, buildNumber: number): Promise<string | null> {
     try {
+      const resolved = await this.resolveJobName(jobName);
       const response = await this.client.get(
-        `${this.buildJobPath(jobName)}/${buildNumber}/allure/api/json`,
+        `${this.buildJobPath(resolved)}/${buildNumber}/allure/api/json`,
         { timeout: 6000, validateStatus: (s) => s < 500 }
       );
       if (response.status === 200) {
-        return `${JENKINS_URL}${this.buildJobPath(jobName)}/${buildNumber}/allure/`;
+        return `${JENKINS_URL}${this.buildJobPath(resolved)}/${buildNumber}/allure/`;
       }
     } catch {}
     return null;

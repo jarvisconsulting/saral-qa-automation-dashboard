@@ -46,7 +46,7 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
 
   // Fetch live Jenkins parameter definitions for this specific job
   const { data: paramsData, isLoading: isLoadingParams } = useJenkinsJobParameters(
-    currentModule?.jenkinsJobName || ''
+    currentModule?.jenkinsJobName || currentModule?.name || ''
   );
 
   const jenkinsParameters: any[] = paramsData?.parameters || [];
@@ -64,7 +64,7 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
 
   const isCucumberJob =
     currentModule?.framework === 'SELENIUM' ||
-    currentModule?.jenkinsJobName === 'Saral_Web_Automation' ||
+    (currentModule?.jenkinsJobName || '').toLowerCase().replace(/[-_\s]+/g, '_') === 'saral_web_automation' ||
     !!cucumberParam;
 
   // Combine all available tags from Jenkins parameter + module database test case tags
@@ -152,7 +152,13 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
 
       onClose();
     } catch (err: any) {
-      setErrorMsg(err.response?.data?.error || err.message || 'Failed to trigger Jenkins execution');
+      const apiErr = err.response?.data?.error;
+      const apiDetails = err.response?.data?.details;
+      setErrorMsg(
+        apiErr && apiDetails
+          ? `${apiErr}: ${apiDetails}`
+          : (apiErr || err.message || 'Failed to trigger Jenkins execution')
+      );
     }
   };
 
